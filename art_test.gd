@@ -56,6 +56,15 @@ func run() -> void:
 	world.player.velocity.y = 200.0
 	hero._process(0.1)
 	check("fall responds to vertical velocity", hero.last_pose == "fall")
+	world.relocate(Vector2(100, 610))
+	for i in range(4):
+		await physics_frame
+	world.player.start_attack(4)
+	for i in range(22):
+		await physics_frame
+	check("heavy emits ground impact", world.art_effects.events.any(func(e): return e.kind == "impact"))
+	world.player.cancel_attack()
+	world.art_effects._process(2.0)
 	for kind in ["dash", "impact", "echo", "parry", "memory"]:
 		world.art_effects.emit_at(kind, Vector2(200, 500))
 	check("all effect events created", world.art_effects.events.size() == 5)
