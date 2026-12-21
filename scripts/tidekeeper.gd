@@ -33,6 +33,9 @@ const ATTACK_ACTIVE_TIME := 0.18
 const NORMAL_RECOVERY_TIME := 0.55
 const HEAVY_RECOVERY_TIME := 0.90
 const PARRY_RECOVERY_TIME := 0.45
+const HEAVY_INTERRUPT_TIME := 0.50
+const ECHO_STUN_TIME := 0.70
+const ECHO_KNOCKBACK := 90.0
 const STAGGER_DURATION := 1.45
 
 const NORMAL_ATTACK_RANGE := 145.0
@@ -200,6 +203,27 @@ func take_damage(amount: int) -> bool:
 
     queue_redraw()
     return false
+
+
+func get_hurtbox() -> Rect2:
+    return Rect2(global_position + Vector2(-32, -100), Vector2(64, 100))
+
+
+# A heavy blow breaks a light wind-up. The boss's own heavy attack cannot be broken.
+func apply_heavy_hit() -> void:
+    if state == State.TELEGRAPH and not heavy_attack:
+        state = State.RECOVERY
+        state_timer = HEAVY_INTERRUPT_TIME
+        queue_redraw()
+
+
+func apply_echo_hit(direction: float) -> void:
+    global_position.x = clampf(global_position.x + direction * ECHO_KNOCKBACK, MIN_X, MAX_X)
+    # Keep a longer stagger from a perfect parry intact.
+    if state != State.STAGGER:
+        state = State.RECOVERY
+        state_timer = ECHO_STUN_TIME
+    queue_redraw()
 
 
 func apply_normal_parry() -> void:
