@@ -13,6 +13,7 @@ const TIDEKEEPER_SCENE: PackedScene = preload("res://scenes/tidekeeper.tscn")
 
 const PlayerScript = preload("res://scripts/player.gd")
 const TidekeeperScript = preload("res://scripts/tidekeeper.gd")
+const InheritanceCodex = preload("res://scripts/inheritance_codex.gd")
 
 const SCREEN_WIDTH := 1280.0
 const SCREEN_HEIGHT := 720.0
@@ -108,6 +109,7 @@ func _ready() -> void:
         game_camera.make_current()
 
     load_progress()
+    apply_inheritance_unlocks()
 
     update_room_colliders()
     tidekeeper.deactivate()
@@ -367,6 +369,17 @@ func recover_from_fall() -> void:
 # EXPLORATION MEMORIES
 # ============================================================
 
+func apply_inheritance_unlocks() -> void:
+    if not is_instance_valid(player):
+        return
+
+    player.set_inheritance_unlocks(
+        memories.size() > 0 and memories[0],
+        memories.size() > 1 and memories[1],
+        memories.size() > 2 and memories[2]
+    )
+
+
 func get_collected_memory_count() -> int:
     var count := 0
 
@@ -392,6 +405,7 @@ func collect_memory(index: int) -> void:
         return
 
     memories[index] = true
+    apply_inheritance_unlocks()
 
     var memory_position: Vector2 = MEMORY_POSITIONS[index]
 
@@ -403,19 +417,17 @@ func collect_memory(index: int) -> void:
 
     save_progress()
 
+    var legacy: Dictionary = InheritanceCodex.get_legacy(index)
     if can_enter_arena():
         notify_player(
-            "All memories restored. The gate opens.",
+            "All three legacies restored. The gate opens.",
             3.0
         )
         camera_shake = 4.0
     else:
         notify_player(
-            "Memory restored  %d / %d" % [
-                get_collected_memory_count(),
-                REQUIRED_MEMORIES
-            ],
-            2.0
+            str(legacy.get("discovery_message", "A lost memory returns.")),
+            3.0
         )
 
     update_hud()
@@ -1316,6 +1328,21 @@ func draw_game_hud(canvas: CanvasItem) -> void:
         -1,
         12,
         Color("#9fe6dc")
+    )
+
+    var legacy_status := "LEGACIES  %s  %s  %s" % [
+        "FLOW" if player.legacy_flow_unlocked else "FLOW -",
+        "BREAK" if player.legacy_break_unlocked else "BREAK -",
+        "ECHO" if player.legacy_echo_unlocked else "ECHO -"
+    ]
+    canvas.draw_string(
+        font,
+        Vector2(38, 190),
+        legacy_status,
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        11,
+        Color("#b6d5ce")
     )
 
     if room == Room.SHORE:
