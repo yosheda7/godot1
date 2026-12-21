@@ -24,8 +24,9 @@ func run():
 	# Start from a deterministic empty inheritance state, even if a local save exists.
 	w.memories=[false,false,false]
 	w.apply_inheritance_unlocks()
+	p.energy=60
 	tap(KEY_SHIFT); tap(KEY_K); tap(KEY_L); await step(2)
-	check("legacy abilities locked before memories", p.dash_timer==0 and p.attack==0 and p.energy==0)
+	check("legacy abilities locked before memories", p.dash_timer==0 and p.attack==0 and p.energy==60)
 	# Memories restore their matching inherited abilities in story order.
 	for i in 3:
 		p.relocate(w.MEMORY_POSITIONS[i]+Vector2(0,30)); tap(KEY_E); await step(2)
