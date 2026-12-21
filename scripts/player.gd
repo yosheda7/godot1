@@ -80,6 +80,11 @@ var counter_timer: float = 0.0
 var counter_damage_bonus: int = 0
 var energy: int = 0
 
+# Inherited abilities are unlocked by restoring their matching Shore memories.
+var legacy_flow_unlocked: bool = false
+var legacy_break_unlocked: bool = false
+var legacy_echo_unlocked: bool = false
+
 var parry_timer: float = 0.0
 var parry_cooldown: float = 0.0
 var parry_age: float = 0.0
@@ -286,6 +291,8 @@ func perform_jump() -> void:
 
 
 func try_dash() -> void:
+    if not legacy_flow_unlocked:
+        return
     if dash_cooldown > 0.0 or dash_timer > 0.0:
         return
 
@@ -320,6 +327,8 @@ func try_attack() -> void:
 
 # K: heavy on the ground, down strike (once per airtime) in the air.
 func try_heavy() -> void:
+    if not legacy_break_unlocked:
+        return
     if dash_timer > 0.0 or parry_timer > 0.0 or attack != Attack.NONE:
         return
 
@@ -332,6 +341,8 @@ func try_heavy() -> void:
 
 # L: spends energy on a forward wave.
 func try_echo() -> void:
+    if not legacy_echo_unlocked:
+        return
     if dash_timer > 0.0 or parry_timer > 0.0 or attack != Attack.NONE:
         return
 
@@ -530,6 +541,12 @@ func relocate(destination: Vector2) -> void:
     jump_buffer_timer = 0.0
     coyote_timer = COYOTE_TIME
     queue_redraw()
+
+
+func set_inheritance_unlocks(flow: bool, break_legacy: bool, echo: bool) -> void:
+    legacy_flow_unlocked = flow
+    legacy_break_unlocked = break_legacy
+    legacy_echo_unlocked = echo
 
 
 func reset_combat_state() -> void:
