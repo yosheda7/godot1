@@ -47,8 +47,8 @@ func snap_camera() -> void:
         return
     follow_camera.enabled = true
     follow_camera.make_current()
-    follow_camera.force_update_scroll()
     follow_camera.reset_smoothing()
+    follow_camera.force_update_scroll()
 
 func bind_key(action: String, key: Key) -> void:
     if not InputMap.has_action(action):
@@ -114,4 +114,5 @@ func _draw() -> void:
     draw_line(Vector2(-8,17),Vector2(-11,28),Color("#e2ded1"),5)
     draw_line(Vector2(8,17),Vector2(11,28),Color("#e2ded1"),5)
     draw_set_transform(Vector2.ZERO)
+
 
