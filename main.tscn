@@ -1,6 +1,8 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene load_steps=4 format=3]
 
 [ext_resource type="Script" path="res://scripts/world.gd" id="1_world"]
+[ext_resource type="PackedScene" path="res://scenes/player.tscn" id="2_player"]
+[ext_resource type="PackedScene" path="res://scenes/tidekeeper.tscn" id="3_tidekeeper"]
 
 [node name="World" type="Node2D"]
 script = ExtResource("1_world")
@@ -10,3 +12,9 @@ position = Vector2(640, 360)
 enabled = true
 position_smoothing_enabled = true
 position_smoothing_speed = 8.0
+
+[node name="Player" parent="." instance=ExtResource("2_player")]
+position = Vector2(110, 610)
+
+[node name="Tidekeeper" parent="." instance=ExtResource("3_tidekeeper")]
+position = Vector2(960, 610)

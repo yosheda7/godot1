@@ -2,42 +2,22 @@ extends Node2D
 
 # ============================================================
 # THE HOLLOW TIDE
-# COMPLETE PLAYABLE PROTOTYPE
+# WORLD & ENCOUNTER COORDINATOR
 # GODOT 4.4
 # ============================================================
 
 const SAVE_PATH := "user://hollow_tide_progress_v1.json"
 
+const PLAYER_SCENE: PackedScene = preload("res://scenes/player.tscn")
+const TIDEKEEPER_SCENE: PackedScene = preload("res://scenes/tidekeeper.tscn")
+
+const PlayerScript = preload("res://scripts/player.gd")
+const TidekeeperScript = preload("res://scripts/tidekeeper.gd")
+
 const SCREEN_WIDTH := 1280.0
 const SCREEN_HEIGHT := 720.0
 
 const GROUND_Y := 610.0
-
-const PLAYER_MAX_HP := 100
-const ENEMY_MAX_HP := 180
-
-const MOVE_SPEED := 310.0
-const ACCELERATION := 2300.0
-const DECELERATION := 2700.0
-
-const GRAVITY := 1800.0
-const JUMP_FORCE := -680.0
-
-const COYOTE_TIME := 0.12
-const JUMP_BUFFER := 0.13
-
-const DASH_SPEED := 920.0
-const DASH_DURATION := 0.15
-const DASH_COOLDOWN := 0.65
-
-const ATTACK_DAMAGE := 18
-const ATTACK_RANGE := 100.0
-const ATTACK_DURATION := 0.24
-const ATTACK_COOLDOWN := 0.38
-
-const PARRY_WINDOW := 0.28
-const PERFECT_WINDOW := 0.085
-const PARRY_COOLDOWN := 0.48
 
 const REQUIRED_MEMORIES := 3
 
@@ -72,68 +52,25 @@ enum GameState {
     PAUSED
 }
 
-enum EnemyState {
-    IDLE,
-    CHASE,
-    TELEGRAPH,
-    ATTACK,
-    RECOVERY,
-    STAGGER,
-    DEAD
-}
-
 @onready var game_camera: Camera2D = (
     get_node_or_null("Camera2D") as Camera2D
 )
 
+var player: PlayerScript
+var tidekeeper: TidekeeperScript
+
+var shore_body: StaticBody2D
+var arena_body: StaticBody2D
+var overlay: Node2D
+
 var room: int = Room.SHORE
 var game_state: int = GameState.PLAYING
-
-var player_position: Vector2 = SHORE_SPAWN
-var player_velocity := Vector2.ZERO
-
-var player_hp: int = PLAYER_MAX_HP
-var player_facing: float = 1.0
-
-var grounded := true
-
-var coyote_timer := 0.0
-var jump_buffer_timer := 0.0
-
-var dash_timer := 0.0
-var dash_cooldown := 0.0
-var dash_direction := 1.0
-
-var attack_timer := 0.0
-var attack_cooldown := 0.0
-var attack_connected := false
-
-var parry_timer := 0.0
-var parry_cooldown := 0.0
-var parry_age := 0.0
-
-var invulnerability := 0.0
-var damage_flash := 0.0
-
-var enemy_position: Vector2 = ENEMY_SPAWN
-var enemy_hp: int = ENEMY_MAX_HP
-
-var enemy_state: int = EnemyState.IDLE
-var enemy_timer := 0.0
-var enemy_facing := -1.0
-var enemy_hit_done := false
-var enemy_flash := 0.0
-
-var heavy_attack := false
-var enemy_attack_index := 0
 
 var memories: Array[bool] = [
     false,
     false,
     false
 ]
-
-var combat_memory: Array[int] = [0, 0]
 
 var perfect_parry_count := 0
 
@@ -154,10 +91,7 @@ var fx_particles: Array[Dictionary] = []
 
 var safe_position: Vector2 = SHORE_SPAWN
 
-var jump_requested := false
-var dash_requested := false
-var attack_requested := false
-var parry_requested := false
+
 # ============================================================
 # INITIALIZATION
 # ============================================================
@@ -165,12 +99,18 @@ var parry_requested := false
 func _ready() -> void:
     randomize()
 
+    build_level_colliders()
+    ensure_entities()
+    create_overlay()
+
     if is_instance_valid(game_camera):
         game_camera.enabled = true
         game_camera.make_current()
 
     load_progress()
 
+    update_room_colliders()
+    tidekeeper.deactivate()
     relocate(SHORE_SPAWN)
 
     update_hud()
@@ -180,7 +120,92 @@ func _ready() -> void:
         3.0
     )
 
+    redraw_world()
+
+
+func build_level_colliders() -> void:
+    shore_body = StaticBody2D.new()
+    shore_body.name = "ShorePlatforms"
+    shore_body.collision_layer = 1
+    shore_body.collision_mask = 0
+    add_child(shore_body)
+
+    for platform in SHORE_PLATFORMS:
+        var rect: Rect2 = platform
+        var collider := CollisionShape2D.new()
+        var shape := RectangleShape2D.new()
+        shape.size = rect.size
+        collider.shape = shape
+        collider.position = rect.get_center()
+        collider.one_way_collision = true
+        collider.one_way_collision_margin = 8.0
+        shore_body.add_child(collider)
+
+    arena_body = StaticBody2D.new()
+    arena_body.name = "ArenaFloor"
+    arena_body.collision_layer = 0
+    arena_body.collision_mask = 0
+    add_child(arena_body)
+
+    var arena_collider := CollisionShape2D.new()
+    var arena_shape := RectangleShape2D.new()
+    arena_shape.size = Vector2(SCREEN_WIDTH, 110.0)
+    arena_collider.shape = arena_shape
+    arena_collider.position = Vector2(SCREEN_WIDTH * 0.5, GROUND_Y + 55.0)
+    arena_collider.one_way_collision = true
+    arena_collider.one_way_collision_margin = 8.0
+    arena_body.add_child(arena_collider)
+
+
+func update_room_colliders() -> void:
+    if is_instance_valid(shore_body):
+        shore_body.collision_layer = 1 if room == Room.SHORE else 0
+
+    if is_instance_valid(arena_body):
+        arena_body.collision_layer = 1 if room == Room.ARENA else 0
+
+
+func ensure_entities() -> void:
+    player = get_node_or_null("Player") as PlayerScript
+    if not is_instance_valid(player):
+        player = PLAYER_SCENE.instantiate() as PlayerScript
+        player.name = "Player"
+        add_child(player)
+
+    player.external_tick = true
+    player.controls_enabled = true
+
+    if not player.jumped.is_connected(_on_player_jumped):
+        player.jumped.connect(_on_player_jumped)
+    if not player.dashed.is_connected(_on_player_dashed):
+        player.dashed.connect(_on_player_dashed)
+    if not player.fell_out_of_bounds.is_connected(recover_from_fall):
+        player.fell_out_of_bounds.connect(recover_from_fall)
+
+    tidekeeper = get_node_or_null("Tidekeeper") as TidekeeperScript
+    if not is_instance_valid(tidekeeper):
+        tidekeeper = TIDEKEEPER_SCENE.instantiate() as TidekeeperScript
+        tidekeeper.name = "Tidekeeper"
+        add_child(tidekeeper)
+
+    if not tidekeeper.attack_landed.is_connected(_on_tidekeeper_attack_landed):
+        tidekeeper.attack_landed.connect(_on_tidekeeper_attack_landed)
+    if not tidekeeper.defeated.is_connected(_on_tidekeeper_defeated):
+        tidekeeper.defeated.connect(_on_tidekeeper_defeated)
+
+
+func create_overlay() -> void:
+    overlay = Node2D.new()
+    overlay.name = "Overlay"
+    overlay.z_index = 50
+    add_child(overlay)
+    overlay.draw.connect(_draw_overlay)
+
+
+func redraw_world() -> void:
     queue_redraw()
+    if is_instance_valid(overlay):
+        overlay.queue_redraw()
 
 
 # ============================================================
@@ -211,34 +236,18 @@ func _input(event: InputEvent) -> void:
     if game_state == GameState.DEAD:
         if key == KEY_R:
             respawn()
-
         elif key == KEY_Q:
             leave_arena()
-
         return
 
     if game_state == GameState.VICTORY:
         if key == KEY_R:
             start_arena()
-
         elif key == KEY_Q:
             leave_arena()
-
         return
 
     match key:
-        KEY_SPACE:
-            jump_requested = true
-
-        KEY_SHIFT:
-            dash_requested = true
-
-        KEY_J:
-            attack_requested = true
-
-        KEY_K:
-            parry_requested = true
-
         KEY_E:
             interact_nearby()
 
@@ -247,35 +256,9 @@ func _input(event: InputEvent) -> void:
                 leave_arena()
 
 
-func get_movement_input() -> float:
-    var direction := 0.0
-
-    if Input.is_physical_key_pressed(KEY_A):
-        direction -= 1.0
-
-    if Input.is_physical_key_pressed(KEY_D):
-        direction += 1.0
-
-    if Input.is_key_pressed(KEY_LEFT):
-        direction -= 1.0
-
-    if Input.is_key_pressed(KEY_RIGHT):
-        direction += 1.0
-
-    return clampf(direction, -1.0, 1.0)
-
-
-func clear_input_requests() -> void:
-    jump_requested = false
-    dash_requested = false
-    attack_requested = false
-    parry_requested = false
-
-
 func toggle_pause() -> void:
     if game_state == GameState.PLAYING:
         game_state = GameState.PAUSED
-
         show_panel(
             "PAUSED",
             "ESC  Resume"
@@ -284,9 +267,13 @@ func toggle_pause() -> void:
     elif game_state == GameState.PAUSED:
         game_state = GameState.PLAYING
 
-    clear_input_requests()
+    if is_instance_valid(player):
+        player.controls_enabled = (game_state == GameState.PLAYING)
+        player.clear_input_requests()
 
-    queue_redraw()
+    redraw_world()
+
+
 # ============================================================
 # MAIN GAME LOOP
 # ============================================================
@@ -300,274 +287,46 @@ func _physics_process(delta: float) -> void:
     update_visual_effects(delta)
 
     if game_state != GameState.PLAYING:
-        queue_redraw()
+        redraw_world()
         return
 
     if hitstop_timer > 0.0:
-        hitstop_timer = maxf(
-            0.0,
-            hitstop_timer - delta
-        )
-
-        queue_redraw()
+        hitstop_timer = maxf(0.0, hitstop_timer - delta)
+        redraw_world()
         return
 
-    update_timers(delta)
+    message_timer = maxf(0.0, message_timer - delta)
 
-    update_player(delta)
+    player.tick(delta)
 
-    if room == Room.ARENA:
-        if game_state == GameState.PLAYING:
-            update_enemy(delta)
+    if player.is_attack_active():
+        resolve_player_attack()
+
+    if room == Room.ARENA and game_state == GameState.PLAYING:
+        tidekeeper.tick(delta, player.global_position)
 
     update_hud()
-
-    clear_input_requests()
-
-    queue_redraw()
+    redraw_world()
 
 
-func update_timers(delta: float) -> void:
-    dash_timer = maxf(
-        0.0,
-        dash_timer - delta
-    )
-
-    dash_cooldown = maxf(
-        0.0,
-        dash_cooldown - delta
-    )
-
-    attack_timer = maxf(
-        0.0,
-        attack_timer - delta
-    )
-
-    attack_cooldown = maxf(
-        0.0,
-        attack_cooldown - delta
-    )
-
-    parry_timer = maxf(
-        0.0,
-        parry_timer - delta
-    )
-
-    parry_cooldown = maxf(
-        0.0,
-        parry_cooldown - delta
-    )
-
-    if parry_timer > 0.0:
-        parry_age += delta
-
-    invulnerability = maxf(
-        0.0,
-        invulnerability - delta
-    )
-
-    damage_flash = maxf(
-        0.0,
-        damage_flash - delta
-    )
-
-    enemy_flash = maxf(
-        0.0,
-        enemy_flash - delta
-    )
-
-    message_timer = maxf(
-        0.0,
-        message_timer - delta
-    )
-
-    jump_buffer_timer = maxf(
-        0.0,
-        jump_buffer_timer - delta
-    )
-# ============================================================
-# PLAYER MOVEMENT
-# ============================================================
-
-func update_player(delta: float) -> void:
-    var direction := get_movement_input()
-
-    if direction != 0.0 and dash_timer <= 0.0:
-        player_facing = signf(direction)
-
-    if grounded:
-        coyote_timer = COYOTE_TIME
-    else:
-        coyote_timer = maxf(
-            0.0,
-            coyote_timer - delta
-        )
-
-    if jump_requested:
-        jump_buffer_timer = JUMP_BUFFER
-
-    if dash_requested:
-        try_dash()
-
-    if parry_requested:
-        try_parry()
-
-    if attack_requested:
-        try_attack()
-
-    if dash_timer > 0.0:
-        player_velocity.x = (
-            dash_direction * DASH_SPEED
-        )
-
-        player_velocity.y = 0.0
-
-    else:
-        var target_speed := direction * MOVE_SPEED
-
-        var acceleration := ACCELERATION
-
-        if direction == 0.0:
-            acceleration = DECELERATION
-
-        player_velocity.x = move_toward(
-            player_velocity.x,
-            target_speed,
-            acceleration * delta
-        )
-
-        if jump_buffer_timer > 0.0:
-            if coyote_timer > 0.0:
-                perform_jump()
-
-        player_velocity.y += GRAVITY * delta
-
-    if not Input.is_key_pressed(KEY_SPACE):
-        if player_velocity.y < -300.0:
-            player_velocity.y = -300.0
-
-    var previous_position := player_position
-
-    player_position += player_velocity * delta
-
-    player_position.x = clampf(
-        player_position.x,
-        25.0,
-        SCREEN_WIDTH - 25.0
-    )
-
-    resolve_ground(previous_position)
-
-    if player_position.y > SCREEN_HEIGHT + 100.0:
-        recover_from_fall()
-
-    if attack_timer > 0.0:
-        check_player_attack()
-
-
-func perform_jump() -> void:
-    player_velocity.y = JUMP_FORCE
-
-    grounded = false
-    coyote_timer = 0.0
-    jump_buffer_timer = 0.0
-
-    spawn_particles(
-        player_position,
-        Color("#82b9bc"),
-        5
-    )
-
-
-func try_dash() -> void:
-    if dash_cooldown > 0.0:
-        return
-
-    if dash_timer > 0.0:
-        return
-
-    dash_direction = player_facing
-
-    dash_timer = DASH_DURATION
-    dash_cooldown = DASH_COOLDOWN
-
-    invulnerability = maxf(
-        invulnerability,
-        DASH_DURATION
-    )
-
-    parry_timer = 0.0
-
-    spawn_particles(
-        player_position + Vector2(0, -25),
-        Color("#6be8e1"),
-        10
-    )
-
-
-func resolve_ground(
-    previous_position: Vector2
-) -> void:
-
-    grounded = false
-
-    if player_velocity.y < 0.0:
-        return
-
-    if room == Room.ARENA:
-        if player_position.y >= GROUND_Y:
-            if previous_position.y <= GROUND_Y:
-                player_position.y = GROUND_Y
-                player_velocity.y = 0.0
-                grounded = true
-
-        return
-
-    for platform in SHORE_PLATFORMS:
-        var surface: Rect2 = platform
-
-        if player_position.x < surface.position.x:
-            continue
-
-        if player_position.x > surface.end.x:
-            continue
-
-        if previous_position.y <= surface.position.y:
-            if player_position.y >= surface.position.y:
-                player_position.y = surface.position.y
-                player_velocity.y = 0.0
-                grounded = true
-
-                break
 # ============================================================
 # CAMERA AND RELOCATION
 # ============================================================
 
 func relocate(destination: Vector2) -> void:
     if not destination.is_finite():
-        push_warning(
-            "Invalid relocation destination."
-        )
+        push_warning("Invalid relocation destination.")
         return
 
-    player_position = destination
-
-    player_velocity = Vector2.ZERO
-
-    grounded = true
-
-    dash_timer = 0.0
-    jump_buffer_timer = 0.0
-    coyote_timer = COYOTE_TIME
+    if is_instance_valid(player):
+        player.relocate(destination)
 
     synchronize_camera()
 
 
 func synchronize_camera() -> void:
     if not is_instance_valid(game_camera):
-        game_camera = (
-            get_node_or_null("Camera2D") as Camera2D
-        )
+        game_camera = get_node_or_null("Camera2D") as Camera2D
 
     if not is_instance_valid(game_camera):
         return
@@ -584,25 +343,24 @@ func synchronize_camera() -> void:
     )
 
     game_camera.offset = Vector2.ZERO
-
     game_camera.enabled = true
-
     game_camera.make_current()
-
     game_camera.reset_smoothing()
-
     game_camera.force_update_scroll()
 
 
 func recover_from_fall() -> void:
     relocate(safe_position)
 
-    invulnerability = 0.65
+    if is_instance_valid(player):
+        player.invulnerability = 0.65
 
     notify_player(
         "The tide returns you.",
         1.5
     )
+
+
 # ============================================================
 # EXPLORATION MEMORIES
 # ============================================================
@@ -621,10 +379,7 @@ func can_enter_arena() -> bool:
     if memories.size() != REQUIRED_MEMORIES:
         return false
 
-    return (
-        get_collected_memory_count()
-        == REQUIRED_MEMORIES
-    )
+    return get_collected_memory_count() == REQUIRED_MEMORIES
 
 
 func collect_memory(index: int) -> void:
@@ -636,9 +391,7 @@ func collect_memory(index: int) -> void:
 
     memories[index] = true
 
-    var memory_position: Vector2 = (
-        MEMORY_POSITIONS[index]
-    )
+    var memory_position: Vector2 = MEMORY_POSITIONS[index]
 
     spawn_particles(
         memory_position,
@@ -653,9 +406,7 @@ func collect_memory(index: int) -> void:
             "All memories restored. The gate opens.",
             3.0
         )
-
         camera_shake = 4.0
-
     else:
         notify_player(
             "Memory restored  %d / %d" % [
@@ -666,36 +417,32 @@ func collect_memory(index: int) -> void:
         )
 
     update_hud()
+    redraw_world()
 
 
 func near_gate() -> bool:
+    if not is_instance_valid(player):
+        return false
+
     return (
         room == Room.SHORE
-        and player_position.distance_to(
-            GATE_POSITION
-        ) < 95.0
+        and player.global_position.distance_to(GATE_POSITION) < 95.0
     )
 
 
 func nearby_memory_index() -> int:
-    if room != Room.SHORE:
+    if room != Room.SHORE or not is_instance_valid(player):
         return -1
 
-    var player_center := (
-        player_position + Vector2(0, -30)
-    )
+    var player_center := player.global_position + Vector2(0, -30)
 
     for index in range(memories.size()):
         if memories[index]:
             continue
 
-        var memory_position: Vector2 = (
-            MEMORY_POSITIONS[index]
-        )
+        var memory_position: Vector2 = MEMORY_POSITIONS[index]
 
-        if player_center.distance_to(
-            memory_position
-        ) < 72.0:
+        if player_center.distance_to(memory_position) < 72.0:
             return index
 
     return -1
@@ -723,6 +470,8 @@ func interact_nearby() -> void:
             return
 
         start_arena()
+
+
 # ============================================================
 # ARENA MANAGEMENT
 # ============================================================
@@ -739,44 +488,23 @@ func start_arena() -> void:
         return
 
     room = Room.ARENA
-
     game_state = GameState.PLAYING
+    update_room_colliders()
 
-    reset_player_combat()
+    player.reset_combat_state()
+    player.controls_enabled = true
 
     safe_position = ARENA_SPAWN
-
     relocate(ARENA_SPAWN)
 
-    enemy_position = ENEMY_SPAWN
-
-    enemy_hp = ENEMY_MAX_HP
-
-    enemy_state = EnemyState.IDLE
-
-    enemy_timer = 1.0
-
-    enemy_attack_index = 0
-
-    enemy_hit_done = false
-
-    enemy_flash = 0.0
-
-    enemy_facing = -1.0
-
-    heavy_attack = false
+    tidekeeper.reset_for_encounter(ENEMY_SPAWN)
 
     hitstop_timer = 0.0
-
     camera_shake = 0.0
-
     perfect_flash = 0.0
-
     perfect_parry_count = 0
 
     fx_particles.clear()
-
-    clear_input_requests()
 
     notify_player(
         "THE TIDEKEEPER",
@@ -784,19 +512,20 @@ func start_arena() -> void:
     )
 
     update_hud()
+    redraw_world()
 
 
 func leave_arena() -> void:
     room = Room.SHORE
-
     game_state = GameState.PLAYING
+    update_room_colliders()
 
-    reset_player_combat()
+    player.reset_combat_state()
+    player.controls_enabled = true
 
-    enemy_state = EnemyState.IDLE
+    tidekeeper.deactivate()
 
     safe_position = Vector2(1050, GROUND_Y)
-
     relocate(safe_position)
 
     hitstop_timer = 0.0
@@ -804,8 +533,6 @@ func leave_arena() -> void:
     perfect_flash = 0.0
 
     fx_particles.clear()
-
-    clear_input_requests()
 
     save_progress()
 
@@ -815,29 +542,7 @@ func leave_arena() -> void:
     )
 
     update_hud()
-
-
-func reset_player_combat() -> void:
-    player_hp = PLAYER_MAX_HP
-
-    player_velocity = Vector2.ZERO
-
-    player_facing = 1.0
-
-    dash_timer = 0.0
-    dash_cooldown = 0.0
-
-    attack_timer = 0.0
-    attack_cooldown = 0.0
-
-    attack_connected = false
-
-    parry_timer = 0.0
-    parry_cooldown = 0.0
-    parry_age = 0.0
-
-    invulnerability = 0.0
-    damage_flash = 0.0
+    redraw_world()
 
 
 func respawn() -> void:
@@ -846,312 +551,109 @@ func respawn() -> void:
             start_arena()
         else:
             leave_arena()
-
         return
 
     game_state = GameState.PLAYING
 
-    reset_player_combat()
-
+    player.reset_combat_state()
+    player.controls_enabled = true
     relocate(safe_position)
 
-    clear_input_requests()
-
     update_hud()
+    redraw_world()
+
+
 # ============================================================
-# PLAYER ATTACK
+# COMBAT COORDINATION
 # ============================================================
 
-func try_attack() -> void:
-    if attack_cooldown > 0.0:
-        return
-
-    if dash_timer > 0.0:
-        return
-
-    if parry_timer > 0.0:
-        return
-
-    attack_timer = ATTACK_DURATION
-
-    attack_cooldown = ATTACK_COOLDOWN
-
-    attack_connected = false
-
-
-func check_player_attack() -> void:
+func resolve_player_attack() -> void:
     if room != Room.ARENA:
         return
 
-    if attack_connected:
+    if not is_instance_valid(tidekeeper) or tidekeeper.is_dead():
         return
 
-    if enemy_state == EnemyState.DEAD:
+    if not player.can_hit_position(tidekeeper.global_position):
         return
 
-    var difference := (
-        enemy_position - player_position
-    )
+    player.mark_attack_connected()
 
-    if absf(difference.x) > ATTACK_RANGE:
-        return
-
-    if absf(difference.y) > 85.0:
-        return
-
-    if difference.x * player_facing < -10.0:
-        return
-
-    attack_connected = true
-
-    var damage := ATTACK_DAMAGE
-
-    if enemy_state == EnemyState.STAGGER:
-        damage += 10
-
-    damage_enemy(damage)
-
-    hitstop_timer = 0.045
-
-    camera_shake = maxf(
-        camera_shake,
-        3.0
-    )
-
-
-func damage_enemy(amount: int) -> void:
-    if enemy_state == EnemyState.DEAD:
-        return
-
-    enemy_hp = maxi(
-        0,
-        enemy_hp - amount
-    )
-
-    enemy_flash = 0.12
+    var damage := PlayerScript.ATTACK_DAMAGE
+    if tidekeeper.is_staggered():
+        damage += PlayerScript.ATTACK_STAGGER_BONUS
 
     spawn_particles(
-        enemy_position + Vector2(0, -45),
+        tidekeeper.global_position + Vector2(0, -45),
         Color("#ff916e"),
         10
     )
 
-    if enemy_hp <= 0:
-        defeat_enemy()
+    hitstop_timer = 0.045
+    camera_shake = maxf(camera_shake, 3.0)
+
+    tidekeeper.take_damage(damage)
 
 
-func damage_player(amount: int) -> void:
+func _on_player_jumped(origin: Vector2) -> void:
+    spawn_particles(origin, Color("#82b9bc"), 5)
+
+
+func _on_player_dashed(origin: Vector2) -> void:
+    spawn_particles(origin, Color("#6be8e1"), 10)
+
+
+func _on_tidekeeper_attack_landed(
+    damage: int,
+    _heavy: bool,
+    pattern: int
+) -> void:
     if game_state != GameState.PLAYING:
         return
 
-    if invulnerability > 0.0:
+    if player.is_invulnerable():
         return
 
-    player_hp = maxi(
-        0,
-        player_hp - amount
+    if player.is_parrying():
+        if player.is_perfect_parry():
+            perform_perfect_parry(pattern)
+        else:
+            perform_normal_parry()
+        return
+
+    player.take_damage(
+        damage,
+        tidekeeper.global_position,
+        tidekeeper.facing
     )
-
-    damage_flash = 0.22
-
-    invulnerability = 0.65
 
     camera_shake = 7.0
-
     hitstop_timer = 0.065
 
-    var knockback_direction := signf(
-        player_position.x - enemy_position.x
-    )
-
-    if knockback_direction == 0.0:
-        knockback_direction = -enemy_facing
-
-    player_velocity.x = (
-        knockback_direction * 330.0
-    )
-
-    player_velocity.y = -180.0
-
     spawn_particles(
-        player_position + Vector2(0, -30),
+        player.global_position + Vector2(0, -30),
         Color("#ff5c62"),
         18
     )
 
     notify_player(
-        "-%d HP" % amount,
+        "-%d HP" % damage,
         0.65
     )
 
-    if player_hp <= 0:
+    if player.dead:
         player_death()
-# ============================================================
-# ENEMY AI
-# ============================================================
-
-func update_enemy(delta: float) -> void:
-    if enemy_state == EnemyState.DEAD:
-        return
-
-    enemy_timer = maxf(
-        0.0,
-        enemy_timer - delta
-    )
-
-    var distance_x := (
-        player_position.x - enemy_position.x
-    )
-
-    match enemy_state:
-        EnemyState.IDLE:
-            if enemy_timer <= 0.0:
-                enemy_state = EnemyState.CHASE
-
-        EnemyState.CHASE:
-            if absf(distance_x) > 1.0:
-                enemy_facing = signf(distance_x)
-
-            if absf(distance_x) > 115.0:
-                enemy_position.x += (
-                    enemy_facing * 145.0 * delta
-                )
-
-                enemy_position.x = clampf(
-                    enemy_position.x,
-                    40.0,
-                    SCREEN_WIDTH - 40.0
-                )
-
-            else:
-                begin_enemy_telegraph()
-
-        EnemyState.TELEGRAPH:
-            if enemy_timer <= 0.0:
-                enemy_state = EnemyState.ATTACK
-
-                enemy_timer = 0.18
-
-                enemy_hit_done = false
-
-        EnemyState.ATTACK:
-            check_enemy_attack()
-
-            if enemy_state != EnemyState.ATTACK:
-                return
-
-            if enemy_timer <= 0.0:
-                enemy_state = EnemyState.RECOVERY
-
-                if heavy_attack:
-                    enemy_timer = 0.90
-                else:
-                    enemy_timer = 0.55
-
-        EnemyState.RECOVERY:
-            if enemy_timer <= 0.0:
-                enemy_state = EnemyState.CHASE
-
-        EnemyState.STAGGER:
-            if enemy_timer <= 0.0:
-                enemy_state = EnemyState.CHASE
-
-
-func begin_enemy_telegraph() -> void:
-    enemy_state = EnemyState.TELEGRAPH
-
-    heavy_attack = (
-        enemy_attack_index % 3 == 2
-    )
-
-    enemy_attack_index += 1
-
-    if heavy_attack:
-        enemy_timer = 0.95
-    else:
-        enemy_timer = 0.60
-
-
-func get_enemy_attack_range() -> float:
-    if heavy_attack:
-        return 175.0
-
-    return 145.0
-
-
-func check_enemy_attack() -> void:
-    if enemy_hit_done:
-        return
-
-    var difference := (
-        player_position - enemy_position
-    )
-
-    if absf(difference.x) > get_enemy_attack_range():
-        return
-
-    if absf(difference.y) > 85.0:
-        return
-
-    if difference.x * enemy_facing < -12.0:
-        return
-
-    enemy_hit_done = true
-
-    if dash_timer > 0.0:
-        return
-
-    if invulnerability > 0.0:
-        return
-
-    if parry_timer > 0.0:
-        if parry_age <= PERFECT_WINDOW:
-            perform_perfect_parry()
-        else:
-            perform_normal_parry()
-
-        return
-
-    if heavy_attack:
-        damage_player(28)
-    else:
-        damage_player(16)
-# ============================================================
-# PARRY SYSTEM
-# ============================================================
-
-func try_parry() -> void:
-    if parry_cooldown > 0.0:
-        return
-
-    if dash_timer > 0.0:
-        return
-
-    if attack_timer > 0.0:
-        return
-
-    parry_timer = PARRY_WINDOW
-
-    parry_cooldown = PARRY_COOLDOWN
-
-    parry_age = 0.0
 
 
 func perform_normal_parry() -> void:
-    parry_timer = 0.0
-
-    enemy_state = EnemyState.RECOVERY
-
-    enemy_timer = 0.45
+    player.consume_normal_parry()
+    tidekeeper.apply_normal_parry()
 
     hitstop_timer = 0.055
-
     camera_shake = 3.0
 
-    invulnerability = 0.20
-
     spawn_particles(
-        player_position + Vector2(0, -35),
+        player.global_position + Vector2(0, -35),
         Color("#97ccdc"),
         14
     )
@@ -1162,37 +664,24 @@ func perform_normal_parry() -> void:
     )
 
 
-func perform_perfect_parry() -> void:
-    parry_timer = 0.0
-
-    parry_cooldown = 0.0
-
-    enemy_state = EnemyState.STAGGER
-
-    enemy_timer = 1.45
+func perform_perfect_parry(pattern: int) -> void:
+    player.consume_perfect_parry()
+    tidekeeper.apply_perfect_parry(pattern)
 
     perfect_parry_count += 1
 
     hitstop_timer = 0.13
-
     camera_shake = 10.0
-
     perfect_flash = 0.20
 
-    invulnerability = 0.35
-
-    var pattern := get_current_attack_pattern()
-
-    combat_memory[pattern] += 1
-
     spawn_particles(
-        player_position + Vector2(0, -35),
+        player.global_position + Vector2(0, -35),
         Color("#ffd978"),
         34
     )
 
     spawn_particles(
-        enemy_position + Vector2(0, -40),
+        tidekeeper.global_position + Vector2(0, -40),
         Color("#76fff1"),
         22
     )
@@ -1203,33 +692,19 @@ func perform_perfect_parry() -> void:
     )
 
 
-func get_current_attack_pattern() -> int:
-    if heavy_attack:
-        return 1
-
-    return 0
+func _on_tidekeeper_defeated() -> void:
+    defeat_enemy()
 
 
-func has_combat_memory() -> bool:
-    var pattern := get_current_attack_pattern()
-
-    return combat_memory[pattern] > 0
 # ============================================================
 # GAMEPLAY RESULTS
 # ============================================================
 
 func player_death() -> void:
     game_state = GameState.DEAD
-
-    player_velocity = Vector2.ZERO
-
-    attack_timer = 0.0
-    parry_timer = 0.0
-    dash_timer = 0.0
-
+    player.controls_enabled = false
+    player.set_dead_state()
     hitstop_timer = 0.0
-
-    clear_input_requests()
 
     show_panel(
         "YOU FELL",
@@ -1238,20 +713,15 @@ func player_death() -> void:
 
 
 func defeat_enemy() -> void:
-    enemy_state = EnemyState.DEAD
-
     game_state = GameState.VICTORY
-
-    enemy_hit_done = true
+    player.controls_enabled = false
+    player.clear_input_requests()
 
     hitstop_timer = 0.0
-
     camera_shake = 8.0
 
-    clear_input_requests()
-
     spawn_particles(
-        enemy_position + Vector2(0, -45),
+        tidekeeper.global_position + Vector2(0, -45),
         Color("#ffdf86"),
         45
     )
@@ -1268,22 +738,19 @@ func show_panel(
     title: String,
     description: String
 ) -> void:
-
     panel_title = title
-
     panel_message = description
-
-    queue_redraw()
+    redraw_world()
 
 
 func notify_player(
     text: String,
     duration: float = 2.0
 ) -> void:
-
     message = text
-
     message_timer = duration
+
+
 # ============================================================
 # SAVE SYSTEM
 # ============================================================
@@ -1295,9 +762,7 @@ func save_progress() -> bool:
     )
 
     if file == null:
-        push_warning(
-            "Unable to open progress save file."
-        )
+        push_warning("Unable to open progress save file.")
         return false
 
     var data := {
@@ -1305,28 +770,19 @@ func save_progress() -> bool:
         "memories": memories
     }
 
-    file.store_string(
-        JSON.stringify(data)
-    )
-
+    file.store_string(JSON.stringify(data))
     file.flush()
 
     var success := file.get_error() == OK
-
     file.close()
 
     if not success:
-        push_warning(
-            "Progress could not be saved."
-        )
+        push_warning("Progress could not be saved.")
 
     return success
 
 
-func validate_saved_memories(
-    saved: Variant
-) -> bool:
-
+func validate_saved_memories(saved: Variant) -> bool:
     if typeof(saved) != TYPE_ARRAY:
         return false
 
@@ -1350,35 +806,25 @@ func load_progress() -> bool:
     )
 
     if file == null:
-        push_warning(
-            "Unable to open save file."
-        )
+        push_warning("Unable to open save file.")
         return false
 
     if file.get_length() > 65536:
         file.close()
-
-        push_warning(
-            "Unexpected save file size."
-        )
-
+        push_warning("Unexpected save file size.")
         return false
 
     var content := file.get_as_text()
-
     file.close()
 
     if content.strip_edges().is_empty():
         return false
 
     var json := JSON.new()
-
     var parse_result := json.parse(content)
 
     if parse_result != OK:
-        push_warning(
-            "Invalid save JSON."
-        )
+        push_warning("Invalid save JSON.")
         return false
 
     var data: Variant = json.data
@@ -1404,15 +850,15 @@ func load_progress() -> bool:
     var saved: Variant = data["memories"]
 
     if not validate_saved_memories(saved):
-        push_warning(
-            "Invalid memory save data."
-        )
+        push_warning("Invalid memory save data.")
         return false
 
     for index in range(REQUIRED_MEMORIES):
         memories[index] = saved[index]
 
     return true
+
+
 # ============================================================
 # HUD LOGIC
 # ============================================================
@@ -1433,7 +879,6 @@ func update_hud() -> void:
         if near_gate():
             if can_enter_arena():
                 hud_prompt = "E   Enter arena"
-
             else:
                 hud_prompt = (
                     "Gate locked   |   Memories %d / %d"
@@ -1442,13 +887,12 @@ func update_hud() -> void:
                         REQUIRED_MEMORIES
                     ]
                 )
-
             return
 
     if room == Room.ARENA:
-        hud_prompt = (
-            "J  Attack     K  Parry     Q  Leave"
-        )
+        hud_prompt = "J  Attack     K  Parry     Q  Leave"
+
+
 # ============================================================
 # VISUAL EFFECTS
 # ============================================================
@@ -1458,23 +902,18 @@ func spawn_particles(
     particle_color: Color,
     amount: int
 ) -> void:
-
     for index in range(amount):
         if fx_particles.size() >= 180:
             break
 
         var particle := {
             "position": origin,
-
             "velocity": Vector2(
                 randf_range(-210.0, 210.0),
                 randf_range(-260.0, 30.0)
             ),
-
             "life": randf_range(0.22, 0.65),
-
             "color": particle_color,
-
             "size": randf_range(2.0, 5.0)
         }
 
@@ -1496,48 +935,30 @@ func update_visual_effects(delta: float) -> void:
     if is_instance_valid(game_camera):
         if camera_shake > 0.0:
             game_camera.offset = Vector2(
-                randf_range(
-                    -camera_shake,
-                    camera_shake
-                ),
-
-                randf_range(
-                    -camera_shake,
-                    camera_shake
-                )
+                randf_range(-camera_shake, camera_shake),
+                randf_range(-camera_shake, camera_shake)
             )
-
         else:
             game_camera.offset = Vector2.ZERO
 
-    for index in range(
-        fx_particles.size() - 1,
-        -1,
-        -1
-    ):
-        var particle: Dictionary = (
-            fx_particles[index]
-        )
-
-        var particle_position: Vector2 = (
-            particle["position"]
-        )
-
+    for index in range(fx_particles.size() - 1, -1, -1):
+        var particle: Dictionary = fx_particles[index]
+        var particle_position: Vector2 = particle["position"]
         var velocity: Vector2 = particle["velocity"]
 
         velocity.y += 440.0 * delta
-
         particle_position += velocity * delta
 
         particle["position"] = particle_position
         particle["velocity"] = velocity
-
         particle["life"] -= delta
 
         if particle["life"] <= 0.0:
             fx_particles.remove_at(index)
+
+
 # ============================================================
-# PROCEDURAL ART
+# PROCEDURAL ENVIRONMENT & OVERLAY ART
 # ============================================================
 
 func _draw() -> void:
@@ -1548,29 +969,20 @@ func _draw() -> void:
     else:
         draw_arena()
 
-    draw_player_character()
 
-    if room == Room.ARENA:
-        if enemy_state != EnemyState.DEAD:
-            draw_enemy_character()
-
-    draw_particles_effect()
+func _draw_overlay() -> void:
+    draw_particles_effect(overlay)
 
     if perfect_flash > 0.0:
-        draw_rect(
+        overlay.draw_rect(
             Rect2(-20, -20, 1320, 760),
-            Color(
-                0.5,
-                1.0,
-                0.9,
-                perfect_flash * 0.9
-            )
+            Color(0.5, 1.0, 0.9, perfect_flash * 0.9)
         )
 
-    draw_game_hud()
+    draw_game_hud(overlay)
 
     if game_state != GameState.PLAYING:
-        draw_result_panel()
+        draw_result_panel(overlay)
 
 
 func draw_environment() -> void:
@@ -1586,7 +998,6 @@ func draw_environment() -> void:
 
     for index in range(24):
         var y := float(index) * 30.0
-
         var alpha := float(index) / 110.0
 
         draw_rect(
@@ -1602,12 +1013,7 @@ func draw_environment() -> void:
     draw_circle(
         Vector2(960, 160),
         105.0,
-        Color(
-            moon_color.r,
-            moon_color.g,
-            moon_color.b,
-            0.06
-        )
+        Color(moon_color.r, moon_color.g, moon_color.b, 0.06)
     )
 
     draw_circle(
@@ -1622,11 +1028,7 @@ func draw_environment() -> void:
             float((index * 71) % 330)
         )
 
-        var shimmer := (
-            0.4 + sin(
-                elapsed_time * 1.6 + float(index)
-            ) * 0.25
-        )
+        var shimmer := 0.4 + sin(elapsed_time * 1.6 + float(index)) * 0.25
 
         draw_circle(
             star_position,
@@ -1636,29 +1038,16 @@ func draw_environment() -> void:
 
     for index in range(10):
         var x := float(index) * 150.0 - 60.0
-
-        var height := (
-            150.0 + float((index * 57) % 130)
-        )
+        var height := 150.0 + float((index * 57) % 130)
 
         draw_rect(
-            Rect2(
-                x,
-                610.0 - height,
-                65.0,
-                height
-            ),
+            Rect2(x, 610.0 - height, 65.0, height),
             Color("#122c38")
         )
 
     for index in range(7):
-        var water_y := (
-            530.0 + float(index) * 17.0
-        )
-
-        var offset := sin(
-            elapsed_time * 0.7 + float(index)
-        ) * 25.0
+        var water_y := 530.0 + float(index) * 17.0
+        var offset := sin(elapsed_time * 0.7 + float(index)) * 25.0
 
         draw_line(
             Vector2(0, water_y),
@@ -1666,6 +1055,8 @@ func draw_environment() -> void:
             Color(0.19, 0.55, 0.63, 0.16),
             3.0
         )
+
+
 # ============================================================
 # THE FORGOTTEN SHORE
 # ============================================================
@@ -1674,25 +1065,16 @@ func draw_shore() -> void:
     for platform in SHORE_PLATFORMS:
         var surface: Rect2 = platform
 
-        draw_rect(
-            surface,
-            Color("#11242b")
-        )
+        draw_rect(surface, Color("#11242b"))
 
         draw_rect(
-            Rect2(
-                surface.position,
-                Vector2(surface.size.x, 6)
-            ),
+            Rect2(surface.position, Vector2(surface.size.x, 6)),
             Color("#568685")
         )
 
         draw_line(
             surface.position + Vector2(0, 8),
-            Vector2(
-                surface.end.x,
-                surface.position.y + 8
-            ),
+            Vector2(surface.end.x, surface.position.y + 8),
             Color("#203e45"),
             3.0
         )
@@ -1703,21 +1085,12 @@ func draw_shore() -> void:
         if memories[index]:
             continue
 
-        var memory_position: Vector2 = (
-            MEMORY_POSITIONS[index]
-        )
-
-        memory_position.y += sin(
-            elapsed_time * 2.5 + float(index)
-        ) * 7.0
-
+        var memory_position: Vector2 = MEMORY_POSITIONS[index]
+        memory_position.y += sin(elapsed_time * 2.5 + float(index)) * 7.0
         draw_memory_crystal(memory_position)
 
 
-func draw_memory_crystal(
-    crystal_position: Vector2
-) -> void:
-
+func draw_memory_crystal(crystal_position: Vector2) -> void:
     draw_circle(
         crystal_position,
         35.0,
@@ -1737,10 +1110,7 @@ func draw_memory_crystal(
         crystal_position + Vector2(-11, 0)
     ])
 
-    draw_colored_polygon(
-        points,
-        Color("#ffdc83")
-    )
+    draw_colored_polygon(points, Color("#ffdc83"))
 
     draw_line(
         crystal_position + Vector2(0, -14),
@@ -1756,24 +1126,10 @@ func draw_gate() -> void:
     if can_enter_arena():
         gate_color = Color("#65f0cf")
 
-    var gate_rect := Rect2(
-        1090,
-        390,
-        120,
-        220
-    )
+    var gate_rect := Rect2(1090, 390, 120, 220)
 
-    draw_rect(
-        gate_rect,
-        Color("#09161d")
-    )
-
-    draw_rect(
-        gate_rect,
-        gate_color,
-        false,
-        6.0
-    )
+    draw_rect(gate_rect, Color("#09161d"))
+    draw_rect(gate_rect, gate_color, false, 6.0)
 
     draw_arc(
         Vector2(1150, 390),
@@ -1787,32 +1143,24 @@ func draw_gate() -> void:
 
     for index in range(3):
         var crystal_color := Color("#39454d")
-
         if memories[index]:
             crystal_color = Color("#ffdb79")
 
         draw_circle(
-            Vector2(
-                1118 + index * 32,
-                420
-            ),
+            Vector2(1118 + index * 32, 420),
             8.0,
             crystal_color
         )
 
     if can_enter_arena():
         for index in range(9):
-            var x := (
-                1100.0 + float(index) * 12.0
-            )
-
+            var x := 1100.0 + float(index) * 12.0
             draw_line(
                 Vector2(x, 448),
                 Vector2(x, 605),
                 Color(0.3, 1.0, 0.82, 0.19),
                 3.0
             )
-
     else:
         draw_line(
             Vector2(1105, 460),
@@ -1827,18 +1175,15 @@ func draw_gate() -> void:
             gate_color,
             5.0
         )
+
+
 # ============================================================
 # THE DROWNED HALL
 # ============================================================
 
 func draw_arena() -> void:
     draw_rect(
-        Rect2(
-            0,
-            GROUND_Y,
-            SCREEN_WIDTH,
-            110
-        ),
+        Rect2(0, GROUND_Y, SCREEN_WIDTH, 110),
         Color("#191725")
     )
 
@@ -1850,27 +1195,15 @@ func draw_arena() -> void:
     )
 
     for index in range(7):
-        var pillar_x := (
-            40.0 + float(index) * 200.0
-        )
+        var pillar_x := 40.0 + float(index) * 200.0
 
         draw_rect(
-            Rect2(
-                pillar_x,
-                210,
-                38,
-                400
-            ),
+            Rect2(pillar_x, 210, 38, 400),
             Color("#262135")
         )
 
         draw_rect(
-            Rect2(
-                pillar_x - 10,
-                195,
-                58,
-                18
-            ),
+            Rect2(pillar_x - 10, 195, 58, 18),
             Color("#42334a")
         )
 
@@ -1883,292 +1216,18 @@ func draw_arena() -> void:
         Color(0.63, 0.36, 0.55, 0.25),
         4.0
     )
-# ============================================================
-# PLAYER ART
-# ============================================================
 
-func draw_player_character() -> void:
-    var p := player_position
 
-    var body_color := Color("#77dace")
-
-    if damage_flash > 0.0:
-        body_color = Color("#ff565c")
-
-    elif invulnerability > 0.0:
-        body_color = Color("#aaf3f2")
-
-    if dash_timer > 0.0:
-        for index in range(1, 5):
-            var trail_position := p + Vector2(
-                -dash_direction * index * 17.0,
-                -27.0
-            )
-
-            draw_circle(
-                trail_position,
-                16.0,
-                Color(
-                    0.35,
-                    0.94,
-                    0.91,
-                    0.22 / float(index)
-                )
-            )
-
-    draw_line(
-        p + Vector2(-8, -18),
-        p + Vector2(-10, 0),
-        Color("#496c7e"),
-        7.0
-    )
-
-    draw_line(
-        p + Vector2(8, -18),
-        p + Vector2(10, 0),
-        Color("#496c7e"),
-        7.0
-    )
-
-    var cloak := PackedVector2Array([
-        p + Vector2(-12, -43),
-        p + Vector2(12, -43),
-        p + Vector2(19, -6),
-        p + Vector2(-19, -6)
-    ])
-
-    draw_colored_polygon(
-        cloak,
-        Color("#244f5c")
-    )
-
-    draw_circle(
-        p + Vector2(0, -48),
-        13.0,
-        body_color
-    )
-
-    draw_circle(
-        p + Vector2(player_facing * 5.0, -49),
-        2.8,
-        Color("#f4fff9")
-    )
-
-    var hand := p + Vector2(
-        player_facing * 13.0,
-        -30.0
-    )
-
-    var sword_tip := hand + Vector2(
-        player_facing * 25.0,
-        -32.0
-    )
-
-    if attack_timer > 0.0:
-        sword_tip = hand + Vector2(
-            player_facing * 78.0,
-            -4.0
-        )
-
-        var arc_start := -1.15
-        var arc_end := 1.15
-
-        if player_facing < 0.0:
-            arc_start += PI
-            arc_end += PI
-
-        draw_arc(
-            hand,
-            76.0,
-            arc_start,
-            arc_end,
-            20,
-            Color("#d0fff6"),
-            5.0
-        )
-
-    draw_line(
-        hand,
-        sword_tip,
-        Color("#caf6f2"),
-        4.0
-    )
-
-    if parry_timer > 0.0:
-        var parry_color := Color("#7fcfff")
-
-        if parry_age <= PERFECT_WINDOW:
-            parry_color = Color("#ffdd79")
-
-        draw_arc(
-            p + Vector2(0, -30),
-            41.0,
-            0,
-            TAU,
-            40,
-            parry_color,
-            5.0
-        )
-# ============================================================
-# THE TIDEKEEPER ART
-# ============================================================
-
-func draw_enemy_character() -> void:
-    var p := enemy_position
-
-    var body_color := Color("#9c4a62")
-
-    var eye_color := Color("#ffad82")
-
-    if enemy_flash > 0.0:
-        body_color = Color("#fff0db")
-
-    if enemy_state == EnemyState.STAGGER:
-        body_color = Color("#aea2c4")
-
-    if enemy_state == EnemyState.TELEGRAPH:
-        var progress := 0.0
-
-        if heavy_attack:
-            progress = 1.0 - enemy_timer / 0.95
-        else:
-            progress = 1.0 - enemy_timer / 0.60
-
-        progress = clampf(progress, 0.0, 1.0)
-
-        var warning_color := Color("#ff775e")
-
-        if heavy_attack:
-            warning_color = Color("#ff425d")
-
-        if enemy_timer <= 0.13:
-            warning_color = Color("#fff3ce")
-
-        draw_arc(
-            p + Vector2(0, -48),
-            63.0,
-            -PI * 0.5,
-            -PI * 0.5 + TAU * progress,
-            48,
-            warning_color,
-            4.0
-        )
-
-        eye_color = warning_color
-
-        if has_combat_memory():
-            draw_arc(
-                p + Vector2(0, -48),
-                72.0,
-                0.0,
-                TAU,
-                42,
-                Color(0.35, 0.96, 0.91, 0.65),
-                2.0
-            )
-
-            draw_circle(
-                p + Vector2(0, -126),
-                5.0,
-                Color("#77ffed")
-            )
-
-    var body_points := PackedVector2Array([
-        p + Vector2(-24, -70),
-        p + Vector2(24, -70),
-        p + Vector2(36, -4),
-        p + Vector2(-36, -4)
-    ])
-
-    draw_colored_polygon(
-        body_points,
-        body_color
-    )
-
-    draw_circle(
-        p + Vector2(0, -81),
-        19.0,
-        Color("#433448")
-    )
-
-    draw_line(
-        p + Vector2(-10, -99),
-        p + Vector2(-20, -120),
-        Color("#ba8e78"),
-        5.0
-    )
-
-    draw_line(
-        p + Vector2(10, -99),
-        p + Vector2(20, -120),
-        Color("#ba8e78"),
-        5.0
-    )
-
-    draw_circle(
-        p + Vector2(enemy_facing * 8.0, -82),
-        4.0,
-        eye_color
-    )
-
-    var hand := p + Vector2(
-        enemy_facing * 20.0,
-        -48.0
-    )
-
-    var blade_end := hand + Vector2(
-        enemy_facing * 56.0,
-        -48.0
-    )
-
-    if enemy_state == EnemyState.TELEGRAPH:
-        blade_end = hand + Vector2(
-            -enemy_facing * 35.0,
-            -95.0
-        )
-
-    if enemy_state == EnemyState.ATTACK:
-        blade_end = hand + Vector2(
-            enemy_facing * (
-                get_enemy_attack_range() - 20.0
-            ),
-            0.0
-        )
-
-        draw_line(
-            hand,
-            blade_end,
-            Color("#ff775a"),
-            13.0
-        )
-
-    if enemy_state == EnemyState.STAGGER:
-        blade_end = hand + Vector2(
-            enemy_facing * 30.0,
-            40.0
-        )
-
-        draw_centered_text(
-            p + Vector2(0, -145),
-            "STAGGER",
-            16,
-            Color("#ffdf86")
-        )
-
-    draw_line(
-        hand,
-        blade_end,
-        Color("#e6c8b5"),
-        6.0
-    )
 # ============================================================
 # USER INTERFACE
 # ============================================================
 
-func draw_game_hud() -> void:
+func draw_game_hud(canvas: CanvasItem) -> void:
     var font := ThemeDB.fallback_font
+    var current_hp := player.hp if is_instance_valid(player) else 0
+    var dash_ratio := player.get_dash_ready_ratio() if is_instance_valid(player) else 1.0
 
-    draw_string(
+    canvas.draw_string(
         font,
         Vector2(38, 38),
         "THE HOLLOW TIDE",
@@ -2179,37 +1238,32 @@ func draw_game_hud() -> void:
     )
 
     draw_health_bar(
+        canvas,
         Vector2(38, 53),
         Vector2(260, 15),
-        float(player_hp) / PLAYER_MAX_HP,
+        float(current_hp) / float(PlayerScript.MAX_HP),
         Color("#62d6ba")
     )
 
-    draw_string(
+    canvas.draw_string(
         font,
         Vector2(38, 91),
-        "HP  %d / %d" % [
-            player_hp,
-            PLAYER_MAX_HP
-        ],
+        "HP  %d / %d" % [current_hp, PlayerScript.MAX_HP],
         HORIZONTAL_ALIGNMENT_LEFT,
         -1,
         15,
         Color("#b7d9da")
     )
 
-    var dash_ratio := (
-        1.0 - dash_cooldown / DASH_COOLDOWN
-    )
-
     draw_health_bar(
+        canvas,
         Vector2(38, 105),
         Vector2(120, 5),
         dash_ratio,
         Color("#86bbff")
     )
 
-    draw_string(
+    canvas.draw_string(
         font,
         Vector2(38, 131),
         "DASH",
@@ -2221,13 +1275,14 @@ func draw_game_hud() -> void:
 
     if room == Room.SHORE:
         draw_centered_text(
+            canvas,
             Vector2(640, 47),
             "THE FORGOTTEN SHORE",
             22,
             Color("#c9e9df")
         )
 
-        draw_string(
+        canvas.draw_string(
             font,
             Vector2(1040, 45),
             "MEMORIES   %d / %d" % [
@@ -2239,9 +1294,11 @@ func draw_game_hud() -> void:
             19,
             Color("#f5da96")
         )
-
     else:
+        var boss_hp := tidekeeper.hp if is_instance_valid(tidekeeper) else 0
+
         draw_centered_text(
+            canvas,
             Vector2(640, 42),
             "THE TIDEKEEPER",
             22,
@@ -2249,14 +1306,16 @@ func draw_game_hud() -> void:
         )
 
         draw_health_bar(
+            canvas,
             Vector2(420, 58),
             Vector2(440, 13),
-            float(enemy_hp) / ENEMY_MAX_HP,
+            float(boss_hp) / float(TidekeeperScript.MAX_HP),
             Color("#d85d71")
         )
 
     if hud_prompt != "":
         draw_centered_text(
+            canvas,
             Vector2(640, 665),
             hud_prompt,
             19,
@@ -2265,7 +1324,6 @@ func draw_game_hud() -> void:
 
     if message_timer > 0.0:
         var message_color := Color("#d6e9e5")
-
         var message_size := 22
 
         if message == "PERFECT PARRY":
@@ -2273,6 +1331,7 @@ func draw_game_hud() -> void:
             message_size = 34
 
         draw_centered_text(
+            canvas,
             Vector2(640, 165),
             message,
             message_size,
@@ -2280,6 +1339,7 @@ func draw_game_hud() -> void:
         )
 
     draw_centered_text(
+        canvas,
         Vector2(640, 701),
         "A D Move     SPACE Jump     SHIFT Dash     ESC Pause",
         14,
@@ -2288,40 +1348,36 @@ func draw_game_hud() -> void:
 
 
 func draw_health_bar(
+    canvas: CanvasItem,
     bar_position: Vector2,
     bar_size: Vector2,
     ratio: float,
     bar_color: Color
 ) -> void:
-
     var safe_ratio := clampf(ratio, 0.0, 1.0)
 
-    draw_rect(
+    canvas.draw_rect(
         Rect2(bar_position, bar_size),
         Color("#23313c")
     )
 
-    draw_rect(
+    canvas.draw_rect(
         Rect2(
             bar_position,
-            Vector2(
-                bar_size.x * safe_ratio,
-                bar_size.y
-            )
+            Vector2(bar_size.x * safe_ratio, bar_size.y)
         ),
         bar_color
     )
 
 
 func draw_centered_text(
+    canvas: CanvasItem,
     center: Vector2,
     text: String,
     font_size: int,
     text_color: Color
 ) -> void:
-
     var font := ThemeDB.fallback_font
-
     var text_size := font.get_string_size(
         text,
         HORIZONTAL_ALIGNMENT_LEFT,
@@ -2329,12 +1385,9 @@ func draw_centered_text(
         font_size
     )
 
-    draw_string(
+    canvas.draw_string(
         font,
-        center - Vector2(
-            text_size.x * 0.5,
-            0.0
-        ),
+        center - Vector2(text_size.x * 0.5, 0.0),
         text,
         HORIZONTAL_ALIGNMENT_LEFT,
         -1,
@@ -2343,30 +1396,16 @@ func draw_centered_text(
     )
 
 
-func draw_result_panel() -> void:
-    draw_rect(
+func draw_result_panel(canvas: CanvasItem) -> void:
+    canvas.draw_rect(
         Rect2(-20, -20, 1320, 760),
         Color(0.015, 0.025, 0.045, 0.80)
     )
 
-    var panel_rect := Rect2(
-        355,
-        225,
-        570,
-        270
-    )
+    var panel_rect := Rect2(355, 225, 570, 270)
 
-    draw_rect(
-        panel_rect,
-        Color("#11232e")
-    )
-
-    draw_rect(
-        panel_rect,
-        Color("#567d83"),
-        false,
-        2.0
-    )
+    canvas.draw_rect(panel_rect, Color("#11232e"))
+    canvas.draw_rect(panel_rect, Color("#567d83"), false, 2.0)
 
     var title_color := Color("#dceae5")
 
@@ -2377,6 +1416,7 @@ func draw_result_panel() -> void:
         title_color = Color("#e47477")
 
     draw_centered_text(
+        canvas,
         Vector2(640, 325),
         panel_title,
         42,
@@ -2385,6 +1425,7 @@ func draw_result_panel() -> void:
 
     if game_state == GameState.VICTORY:
         draw_centered_text(
+            canvas,
             Vector2(640, 375),
             "Perfect Parries: %d" % perfect_parry_count,
             18,
@@ -2392,6 +1433,7 @@ func draw_result_panel() -> void:
         )
 
     draw_centered_text(
+        canvas,
         Vector2(640, 435),
         panel_message,
         22,
@@ -2399,27 +1441,16 @@ func draw_result_panel() -> void:
     )
 
 
-func draw_particles_effect() -> void:
+func draw_particles_effect(canvas: CanvasItem) -> void:
     for particle in fx_particles:
-        var particle_position: Vector2 = (
-            particle["position"]
-        )
-
-        var particle_color: Color = (
-            particle["color"]
-        )
-
+        var particle_position: Vector2 = particle["position"]
+        var particle_color: Color = particle["color"]
         var life: float = particle["life"]
-
         var particle_size: float = particle["size"]
 
-        particle_color.a = clampf(
-            life * 3.0,
-            0.0,
-            1.0
-        )
+        particle_color.a = clampf(life * 3.0, 0.0, 1.0)
 
-        draw_circle(
+        canvas.draw_circle(
             particle_position,
             particle_size,
             particle_color

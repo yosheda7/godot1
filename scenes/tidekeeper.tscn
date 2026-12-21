@@ -1,0 +1,17 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/tidekeeper.gd" id="1_tidekeeper"]
+
+[sub_resource type="RectangleShape2D" id="RectangleShape2D_tidekeeper"]
+size = Vector2(64, 100)
+
+[node name="Tidekeeper" type="CharacterBody2D"]
+collision_layer = 4
+collision_mask = 0
+script = ExtResource("1_tidekeeper")
+
+[node name="CollisionShape2D" type="CollisionShape2D" parent="."]
+position = Vector2(0, -50)
+shape = SubResource("RectangleShape2D_tidekeeper")
+
+[node name="Visual" type="Node2D" parent="."]
