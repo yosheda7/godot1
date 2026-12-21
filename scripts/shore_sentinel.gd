@@ -93,25 +93,9 @@ func tick(delta: float, target: Vector2) -> void:
     queue_redraw()
 
 
+const CreatureArt = preload("res://scripts/procedural_creatures.gd")
+
+
 func _draw() -> void:
-    if is_dead():
-        return
-    var shell := Color("#657977") if kind == 1 else Color("#46616c")
-    if flash > 0.0:
-        shell = Color("#e0d8ae")
-    draw_ground_shadow()
-    draw_colored_polygon(PackedVector2Array([Vector2(-21, -5), Vector2(-25, -48), Vector2(-13, -71), Vector2(13, -71), Vector2(24, -44), Vector2(21, -5)]), shell)
-    draw_circle(Vector2(0, -56), 12, Color("#22363f"))
-    draw_circle(Vector2(facing * 5, -57), 4, Color("#b9d7bc"))
-    if kind == 1:
-        draw_arc(Vector2(0, -48), 29, PI, TAU, 24, Color("#a99570"), 5.0)
-    if state == State.WARNING:
-        draw_arc(Vector2(0, -43), 35 if kind == 0 else 44, -PI * 0.5, -PI * 0.5 + TAU * (1.0 - timer / (0.95 if kind == 1 else 0.52)), 32, Color("#f2ad70"), 3.0)
-    if state == State.STRIKE:
-        draw_arc(Vector2(facing * 30, -34), 55, -0.7 if facing > 0 else PI - 0.7, 0.7 if facing > 0 else PI + 0.7, 24, Color("#efaa77"), 4.0)
-
-
-func draw_ground_shadow() -> void:
-    draw_set_transform(Vector2(0, -1), 0.0, Vector2(1, 0.22))
-    draw_circle(Vector2.ZERO, 28, Color(0.02, 0.07, 0.09, 0.55))
-    draw_set_transform(Vector2.ZERO)
+    if not is_dead():
+        CreatureArt.sentinel(self, kind, facing, state, timer, flash)
