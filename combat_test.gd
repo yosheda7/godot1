@@ -21,9 +21,20 @@ func dmg(): return 180-b.hp
 func run():
 	w=load("res://main.tscn").instantiate(); root.add_child(w); await step(3)
 	p=w.player
-	# memories and gate by pressing E
+	# Start from a deterministic empty inheritance state, even if a local save exists.
+	w.memories=[false,false,false]
+	w.apply_inheritance_unlocks()
+	tap(KEY_SHIFT); tap(KEY_K); tap(KEY_L); await step(2)
+	check("legacy abilities locked before memories", p.dash_timer==0 and p.attack==0 and p.energy==0)
+	# Memories restore their matching inherited abilities in story order.
 	for i in 3:
 		p.relocate(w.MEMORY_POSITIONS[i]+Vector2(0,30)); tap(KEY_E); await step(2)
+		if i==0:
+			check("first memory unlocks Tide Step only", p.legacy_flow_unlocked and not p.legacy_break_unlocked and not p.legacy_echo_unlocked)
+		elif i==1:
+			check("second memory unlocks Bellbreaker", p.legacy_flow_unlocked and p.legacy_break_unlocked and not p.legacy_echo_unlocked)
+		elif i==2:
+			check("third memory unlocks Echo Wave", p.legacy_flow_unlocked and p.legacy_break_unlocked and p.legacy_echo_unlocked)
 	check("memories collected with E", w.get_collected_memory_count()==3)
 	p.relocate(Vector2(1150,G)); await step(3); tap(KEY_E); await step(3)
 	check("gate opens arena", w.room==1)
