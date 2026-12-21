@@ -13,10 +13,15 @@ const TIDEKEEPER_SCENE: PackedScene = preload("res://scenes/tidekeeper.tscn")
 
 const PlayerScript = preload("res://scripts/player.gd")
 const TidekeeperScript = preload("res://scripts/tidekeeper.gd")
+const ShoreSentinel = preload("res://scripts/shore_sentinel.gd")
 const InheritanceCodex = preload("res://scripts/inheritance_codex.gd")
 
 const SCREEN_WIDTH := 1280.0
 const SCREEN_HEIGHT := 720.0
+const SHORE_WIDTH := 4500.0
+const BELL_BARRIER_X := 1920.0
+const SEAL_X := 3840.0
+const CACHE_POSITION := Vector2(4090, 575)
 
 const GROUND_Y := 610.0
 
@@ -26,19 +31,20 @@ const SHORE_SPAWN := Vector2(110, 610)
 const ARENA_SPAWN := Vector2(250, 610)
 const ENEMY_SPAWN := Vector2(960, 610)
 
-const GATE_POSITION := Vector2(1150, 610)
-
-const MEMORY_POSITIONS := [
-    Vector2(255, 565),
-    Vector2(555, 435),
-    Vector2(910, 335)
-]
-
+const GATE_POSITION := Vector2(4350, 610)
+const MEMORY_POSITIONS := [Vector2(300, 575), Vector2(1570, 435), Vector2(2780, 335)]
 const SHORE_PLATFORMS := [
-    Rect2(0, 610, 670, 110),
-    Rect2(780, 610, 500, 110),
-    Rect2(420, 480, 260, 22),
-    Rect2(800, 380, 220, 22)
+    Rect2(0, 610, 820, 110),
+    Rect2(1110, 610, 940, 110),
+    Rect2(2340, 610, 860, 110),
+    Rect2(3490, 610, 1010, 110),
+    Rect2(1370, 510, 180, 22),
+    Rect2(1500, 480, 210, 22),
+    Rect2(2500, 520, 180, 22),
+    Rect2(2610, 450, 180, 22),
+    Rect2(2700, 380, 210, 22),
+    Rect2(3600, 525, 170, 22),
+    Rect2(3980, 520, 220, 22)
 ]
 
 enum Room {
@@ -91,6 +97,20 @@ var elapsed_time := 0.0
 var fx_particles: Array[Dictionary] = []
 
 var safe_position: Vector2 = SHORE_SPAWN
+var bell_shape: CollisionShape2D
+var bell_broken := false
+var seal_shape: CollisionShape2D
+var secret_revealed := false
+var story_index := -1
+var story_timer := 0.0
+var intro_timer := 0.0
+var pulse_timer := 0.0
+var pulse_origin := Vector2.ZERO
+var pulse_direction := 1.0
+var shore_energy_accum := 0.0
+var save_path: String = SAVE_PATH
+var shore_enemies: Array[ShoreSentinel] = []
+var shore_enemy_layer: Node2D
 
 
 # ============================================================
@@ -102,7 +122,11 @@ func _ready() -> void:
 
     build_level_colliders()
     ensure_entities()
+    create_shore_enemies()
     create_overlay()
+    player.echo_cast.connect(_on_echo_cast)
+    player.skill_notice.connect(_on_skill_notice)
+    tidekeeper.phase_shifted.connect(_on_phase_shifted)
 
     if is_instance_valid(game_camera):
         game_camera.enabled = true
@@ -110,6 +134,10 @@ func _ready() -> void:
 
     load_progress()
     apply_inheritance_unlocks()
+    if bell_broken:
+        bell_shape.set_deferred("disabled", true)
+    if secret_revealed:
+        seal_shape.set_deferred("disabled", true)
 
     update_room_colliders()
     tidekeeper.deactivate()
@@ -143,6 +171,20 @@ func build_level_colliders() -> void:
         collider.one_way_collision_margin = 8.0
         shore_body.add_child(collider)
 
+    bell_shape = CollisionShape2D.new()
+    var bell_box := RectangleShape2D.new()
+    bell_box.size = Vector2(28, 120)
+    bell_shape.shape = bell_box
+    bell_shape.position = Vector2(BELL_BARRIER_X, GROUND_Y - 60)
+    shore_body.add_child(bell_shape)
+
+    seal_shape = CollisionShape2D.new()
+    var seal_box := RectangleShape2D.new()
+    seal_box.size = Vector2(22, 220)
+    seal_shape.shape = seal_box
+    seal_shape.position = Vector2(SEAL_X, GROUND_Y - 110)
+    shore_body.add_child(seal_shape)
+
     arena_body = StaticBody2D.new()
     arena_body.name = "ArenaFloor"
     arena_body.collision_layer = 0
@@ -160,6 +202,8 @@ func build_level_colliders() -> void:
 
 
 func update_room_colliders() -> void:
+    if is_instance_valid(shore_enemy_layer):
+        shore_enemy_layer.visible = room == Room.SHORE
     if is_instance_valid(shore_body):
         shore_body.collision_layer = 1 if room == Room.SHORE else 0
 
@@ -199,10 +243,12 @@ func ensure_entities() -> void:
 
 
 func create_overlay() -> void:
+    var layer := CanvasLayer.new()
+    layer.layer = 10
+    add_child(layer)
     overlay = Node2D.new()
     overlay.name = "Overlay"
-    overlay.z_index = 50
-    add_child(overlay)
+    layer.add_child(overlay)
     overlay.draw.connect(_draw_overlay)
 
 
@@ -272,7 +318,7 @@ func toggle_pause() -> void:
         game_state = GameState.PLAYING
 
     if is_instance_valid(player):
-        player.controls_enabled = (game_state == GameState.PLAYING)
+        player.controls_enabled = (game_state == GameState.PLAYING and intro_timer <= 0.0)
         player.clear_input_requests()
 
     redraw_world()
@@ -285,37 +331,49 @@ func toggle_pause() -> void:
 func _physics_process(delta: float) -> void:
     if game_state == GameState.PAUSED:
         return
-
     elapsed_time += delta
-
+    story_timer = maxf(0.0, story_timer - delta)
+    pulse_timer = maxf(0.0, pulse_timer - delta)
     update_visual_effects(delta)
-
     if game_state != GameState.PLAYING:
         redraw_world()
         return
-
+    if intro_timer > 0.0:
+        intro_timer = maxf(0.0, intro_timer - delta)
+        if intro_timer == 0.0:
+            player.controls_enabled = true
+            player.clear_input_requests()
+        redraw_world()
+        return
     if hitstop_timer > 0.0:
         hitstop_timer = maxf(0.0, hitstop_timer - delta)
         redraw_world()
         return
-
     message_timer = maxf(0.0, message_timer - delta)
-
     player.tick(delta)
-
+    if room == Room.SHORE:
+        check_bell_barrier()
+        for enemy in shore_enemies:
+            if is_instance_valid(enemy) and not enemy.is_queued_for_deletion():
+                enemy.tick(delta, player.global_position)
+                if player.is_attack_active():
+                    resolve_shore_attack(enemy)
+        if player.is_on_floor() and player.global_position.y < GROUND_Y + 2.0:
+            safe_position = player.global_position
+        if player.legacy_echo_unlocked:
+            shore_energy_accum += delta * 12.0
+            var gain := int(shore_energy_accum)
+            if gain > 0:
+                player.energy = mini(PlayerScript.MAX_ENERGY, player.energy + gain)
+                shore_energy_accum -= float(gain)
     if player.is_attack_active():
         resolve_player_attack()
-
     if room == Room.ARENA and game_state == GameState.PLAYING:
         tidekeeper.tick(delta, player.global_position)
-
+    update_camera_tracking()
     update_hud()
     redraw_world()
 
-
-# ============================================================
-# CAMERA AND RELOCATION
-# ============================================================
 
 func relocate(destination: Vector2) -> void:
     if not destination.is_finite():
@@ -329,26 +387,12 @@ func relocate(destination: Vector2) -> void:
 
 
 func synchronize_camera() -> void:
-    if not is_instance_valid(game_camera):
-        game_camera = get_node_or_null("Camera2D") as Camera2D
-
-    if not is_instance_valid(game_camera):
+    if not is_instance_valid(game_camera) or not game_camera.is_inside_tree():
         return
-
-    if not game_camera.is_inside_tree():
-        return
-
-    if game_camera.is_queued_for_deletion():
-        return
-
-    game_camera.position = Vector2(
-        SCREEN_WIDTH * 0.5,
-        SCREEN_HEIGHT * 0.5
-    )
-
-    game_camera.offset = Vector2.ZERO
     game_camera.enabled = true
     game_camera.make_current()
+    update_camera_tracking()
+    game_camera.offset = Vector2.ZERO
     game_camera.reset_smoothing()
     game_camera.force_update_scroll()
 
@@ -372,12 +416,9 @@ func recover_from_fall() -> void:
 func apply_inheritance_unlocks() -> void:
     if not is_instance_valid(player):
         return
-
-    player.set_inheritance_unlocks(
-        memories.size() > 0 and memories[0],
-        memories.size() > 1 and memories[1],
-        memories.size() > 2 and memories[2]
-    )
+    player.set_inheritance_unlocks(memories[0], memories[1], memories[2])
+    player.exploring = room == Room.SHORE
+    player.horizontal_limit = SHORE_WIDTH if room == Room.SHORE else SCREEN_WIDTH
 
 
 func get_collected_memory_count() -> int:
@@ -398,38 +439,22 @@ func can_enter_arena() -> bool:
 
 
 func collect_memory(index: int) -> void:
-    if index < 0 or index >= memories.size():
+    if index < 0 or index >= memories.size() or memories[index]:
         return
-
-    if memories[index]:
-        return
-
+    for earlier in range(index):
+        if not memories[earlier]:
+            notify_player("Restore the earlier memory first.", 2.0)
+            return
     memories[index] = true
     apply_inheritance_unlocks()
-
-    var memory_position: Vector2 = MEMORY_POSITIONS[index]
-
-    spawn_particles(
-        memory_position,
-        Color("#ffdf8a"),
-        26
-    )
-
+    if index == 2:
+        player.energy = maxi(player.energy, PlayerScript.ECHO_COST)
+    story_index = index
+    story_timer = 4.5
+    spawn_particles(MEMORY_POSITIONS[index], Color("#ffdf8a"), 26)
     save_progress()
-
     var legacy: Dictionary = InheritanceCodex.get_legacy(index)
-    if can_enter_arena():
-        notify_player(
-            "All three legacies restored. The gate opens.",
-            3.0
-        )
-        camera_shake = 4.0
-    else:
-        notify_player(
-            str(legacy.get("discovery_message", "A lost memory returns.")),
-            3.0
-        )
-
+    notify_player(str(legacy.get("discovery_message", "Memory restored.")), 3.0)
     update_hud()
     redraw_world()
 
@@ -463,32 +488,22 @@ func nearby_memory_index() -> int:
 
 
 func interact_nearby() -> void:
-    if game_state != GameState.PLAYING:
+    if game_state != GameState.PLAYING or room != Room.SHORE:
         return
-
-    if room != Room.SHORE:
-        return
-
     var index := nearby_memory_index()
-
     if index >= 0:
         collect_memory(index)
         return
-
+    if secret_revealed and player.global_position.distance_to(CACHE_POSITION) < 85.0:
+        notify_player("A record of the shoreward bells. Their last keeper stayed behind.", 4.0)
+        spawn_particles(CACHE_POSITION, Color("#8de6d0"), 18)
+        return
     if near_gate():
         if not can_enter_arena():
-            notify_player(
-                "Gate locked. Find all three memories.",
-                2.0
-            )
+            notify_player("Gate locked. Find all three memories.", 2.0)
             return
-
         start_arena()
 
-
-# ============================================================
-# ARENA MANAGEMENT
-# ============================================================
 
 func start_arena() -> void:
     # Internal security condition.
@@ -502,11 +517,13 @@ func start_arena() -> void:
         return
 
     room = Room.ARENA
+    apply_inheritance_unlocks()
+    intro_timer = 2.2
     game_state = GameState.PLAYING
     update_room_colliders()
 
     player.reset_combat_state()
-    player.controls_enabled = true
+    player.controls_enabled = false
 
     safe_position = ARENA_SPAWN
     relocate(ARENA_SPAWN)
@@ -531,6 +548,8 @@ func start_arena() -> void:
 
 func leave_arena() -> void:
     room = Room.SHORE
+    intro_timer = 0.0
+    apply_inheritance_unlocks()
     game_state = GameState.PLAYING
     update_room_colliders()
 
@@ -539,7 +558,7 @@ func leave_arena() -> void:
 
     tidekeeper.deactivate()
 
-    safe_position = Vector2(1050, GROUND_Y)
+    safe_position = Vector2(4200, GROUND_Y)
     relocate(safe_position)
 
     hitstop_timer = 0.0
@@ -766,7 +785,7 @@ func defeat_enemy() -> void:
     )
 
     show_panel(
-        "VICTORY",
+        "THE TIDE PASSES",
         "R  Rematch     |     Q  Leave"
     )
 
@@ -796,7 +815,7 @@ func notify_player(
 
 func save_progress() -> bool:
     var file := FileAccess.open(
-        SAVE_PATH,
+        save_path,
         FileAccess.WRITE
     )
 
@@ -805,8 +824,10 @@ func save_progress() -> bool:
         return false
 
     var data := {
-        "version": 1,
-        "memories": memories
+        "version": 2,
+        "memories": memories,
+        "secret_revealed": secret_revealed,
+        "bell_broken": bell_broken
     }
 
     file.store_string(JSON.stringify(data))
@@ -836,11 +857,11 @@ func validate_saved_memories(saved: Variant) -> bool:
 
 
 func load_progress() -> bool:
-    if not FileAccess.file_exists(SAVE_PATH):
+    if not FileAccess.file_exists(save_path):
         return false
 
     var file := FileAccess.open(
-        SAVE_PATH,
+        save_path,
         FileAccess.READ
     )
 
@@ -880,7 +901,7 @@ func load_progress() -> bool:
         if typeof(version) != TYPE_FLOAT:
             return false
 
-    if version != 1:
+    if version != 1 and version != 2:
         return false
 
     if not data.has("memories"):
@@ -892,9 +913,15 @@ func load_progress() -> bool:
         push_warning("Invalid memory save data.")
         return false
 
+    var saved_secret: Variant = data.get("secret_revealed", false)
+    var saved_bell: Variant = data.get("bell_broken", false)
+    if typeof(saved_secret) != TYPE_BOOL or typeof(saved_bell) != TYPE_BOOL:
+        return false
     for index in range(REQUIRED_MEMORIES):
         memories[index] = saved[index]
-
+    secret_revealed = bool(saved_secret) and memories[2]
+    bell_broken = bool(saved_bell) and memories[1]
+    apply_inheritance_unlocks()
     return true
 
 
@@ -912,7 +939,11 @@ func update_hud() -> void:
         var index := nearby_memory_index()
 
         if index >= 0:
-            hud_prompt = "E   Restore memory"
+            hud_prompt = "E   Restore memory" if index == 0 or memories[index - 1] else "Find the earlier memory first"
+            return
+
+        if secret_revealed and player.global_position.distance_to(CACHE_POSITION) < 85.0:
+            hud_prompt = "E   Read the record"
             return
 
         if near_gate():
@@ -1002,29 +1033,33 @@ func update_visual_effects(delta: float) -> void:
 
 func _draw() -> void:
     draw_environment()
-
     if room == Room.SHORE:
         draw_shore()
     else:
         draw_arena()
+    draw_particles_effects_world()
 
 
 func _draw_overlay() -> void:
-    draw_particles_effect(overlay)
-
     if perfect_flash > 0.0:
-        overlay.draw_rect(
-            Rect2(-20, -20, 1320, 760),
-            Color(0.5, 1.0, 0.9, perfect_flash * 0.9)
-        )
-
+        overlay.draw_rect(Rect2(-20, -20, 1320, 760), Color(0.5, 1.0, 0.9, perfect_flash * 0.9))
     draw_game_hud(overlay)
-
+    if story_timer > 0.0 and story_index >= 0:
+        draw_legacy_story(overlay)
+    if intro_timer > 0.0:
+        overlay.draw_rect(Rect2(0, 0, 1280, 66), Color("#080e16"))
+        overlay.draw_rect(Rect2(0, 654, 1280, 66), Color("#080e16"))
+        draw_centered_text(overlay, Vector2(640, 310), "THE DROWNED HALL", 20, Color("#d7b778"))
+        draw_centered_text(overlay, Vector2(640, 365), "THE TIDEKEEPER", 44, Color("#e2ded1"))
+        draw_centered_text(overlay, Vector2(640, 400), "The keeper still waits for an order.", 18, Color("#9fc9c6"))
     if game_state != GameState.PLAYING:
         draw_result_panel(overlay)
 
 
 func draw_environment() -> void:
+    if room == Room.SHORE:
+        draw_shore_backdrop()
+        return
     var background := Color("#0c1e2a")
 
     if room == Room.ARENA:
@@ -1102,31 +1137,23 @@ func draw_environment() -> void:
 
 func draw_shore() -> void:
     for platform in SHORE_PLATFORMS:
-        var surface: Rect2 = platform
-
-        draw_rect(surface, Color("#11242b"))
-
-        draw_rect(
-            Rect2(surface.position, Vector2(surface.size.x, 6)),
-            Color("#568685")
-        )
-
-        draw_line(
-            surface.position + Vector2(0, 8),
-            Vector2(surface.end.x, surface.position.y + 8),
-            Color("#203e45"),
-            3.0
-        )
-
-    draw_gate()
-
+        var r: Rect2 = platform
+        draw_stone_shelf(r)
+    draw_shore_landmarks()
+    draw_bell_barrier()
     for index in range(memories.size()):
-        if memories[index]:
-            continue
-
-        var memory_position: Vector2 = MEMORY_POSITIONS[index]
-        memory_position.y += sin(elapsed_time * 2.5 + float(index)) * 7.0
-        draw_memory_crystal(memory_position)
+        if not memories[index]:
+            var pos: Vector2 = MEMORY_POSITIONS[index]
+            pos.y += sin(elapsed_time * 2.5 + float(index)) * 6.0
+            draw_memory_crystal(pos)
+    draw_seal()
+    draw_set_transform(Vector2(GATE_POSITION.x - 1150.0, 0))
+    draw_gate()
+    draw_set_transform(Vector2.ZERO)
+    if pulse_timer > 0.0:
+        var radius := (1.0 - pulse_timer / 0.7) * 360.0 + 15.0
+        var angle := 0.0 if pulse_direction > 0.0 else PI
+        draw_arc(pulse_origin, radius, angle - 0.75, angle + 0.75, 48, Color(0.39, 0.9, 0.83, pulse_timer / 0.7), 4.0, true)
 
 
 func draw_memory_crystal(crystal_position: Vector2) -> void:
@@ -1499,8 +1526,8 @@ func draw_result_panel(canvas: CanvasItem) -> void:
         draw_centered_text(
             canvas,
             Vector2(640, 375),
-            "Perfect Parries: %d" % perfect_parry_count,
-            18,
+            "The keeper yields its oath.  |  Perfect parries: %d" % perfect_parry_count,
+            15,
             Color("#9ebebd")
         )
 
@@ -1527,3 +1554,201 @@ func draw_particles_effect(canvas: CanvasItem) -> void:
             particle_size,
             particle_color
         )
+
+func update_camera_tracking() -> void:
+    if not is_instance_valid(game_camera) or not is_instance_valid(player):
+        return
+    var center_x := SCREEN_WIDTH * 0.5
+    if room == Room.SHORE:
+        center_x = clampf(player.global_position.x + player.facing * 120.0, SCREEN_WIDTH * 0.5, SHORE_WIDTH - SCREEN_WIDTH * 0.5)
+    game_camera.position = Vector2(center_x, SCREEN_HEIGHT * 0.5)
+
+
+func _on_echo_cast(origin: Vector2, direction: float) -> void:
+    if room != Room.SHORE:
+        return
+    pulse_origin = origin
+    pulse_direction = direction
+    pulse_timer = 0.7
+    if not secret_revealed and absf(origin.x - SEAL_X) < 350.0 and origin.y > 350.0:
+        secret_revealed = true
+        seal_shape.set_deferred("disabled", true)
+        save_progress()
+        notify_player("The echo opens a passage in the stone.", 3.5)
+        spawn_particles(Vector2(SEAL_X, 500), Color("#8de6d0"), 24)
+
+
+func _on_skill_notice(text: String) -> void:
+    notify_player(text, 2.0)
+
+
+func _on_phase_shifted() -> void:
+    notify_player("The keeper changes its rhythm.", 2.5)
+    camera_shake = maxf(camera_shake, 7.0)
+    spawn_particles(tidekeeper.global_position + Vector2(0, -65), Color("#f3a776"), 28)
+
+
+func draw_particles_effects_world() -> void:
+    draw_particles_effect(self)
+
+
+func draw_legacy_story(canvas: CanvasItem) -> void:
+    if story_timer <= 0.0 or story_index < 0 or story_index > 2:
+        return
+    var lines := [
+        "The shore remembers a step that crossed the rising water.",
+        "The bell broke before its keeper could sound the warning.",
+        "A final echo carried the names beneath the tide."
+    ]
+    var titles := ["TIDE STEP", "BELLBREAKER", "ECHO WAVE"]
+    var font := ThemeDB.fallback_font
+    canvas.draw_rect(Rect2(250, 544, 780, 104), Color(0.025, 0.07, 0.10, 0.94))
+    canvas.draw_rect(Rect2(250, 544, 4, 104), Color("#75ddc9"))
+    canvas.draw_string(font, Vector2(274, 572), "MEMORY RESTORED  /  " + titles[story_index], HORIZONTAL_ALIGNMENT_LEFT, 730, 17, Color("#8de6d0"))
+    canvas.draw_string(font, Vector2(274, 610), lines[story_index], HORIZONTAL_ALIGNMENT_LEFT, 730, 20, Color("#e1e8df"))
+
+
+func draw_shore_backdrop() -> void:
+    var left := 0.0
+    var camera_shift := 0.0
+    if is_instance_valid(game_camera):
+        camera_shift = game_camera.position.x - SCREEN_WIDTH * 0.5
+        left = camera_shift - 80.0
+    draw_rect(Rect2(left, 0, 1520, 720), Color("#122d3b"))
+    draw_circle(Vector2(left + 930, 130), 62, Color("#9baea6"))
+    draw_circle(Vector2(left + 944, 120), 61, Color("#122d3b"))
+    for layer in range(3):
+        var shade: Color = [Color("#234655"), Color("#1b3948"), Color("#16313e")][layer]
+        var baseline := 345.0 + float(layer) * 75.0
+        var points := PackedVector2Array()
+        points.append(Vector2(left - 100, 720))
+        for i in range(20):
+            var x := left - 100.0 + float(i) * 88.0
+            var height := sin((x - camera_shift * 0.55) * 0.009 + float(layer) * 2.1) * 35.0 + cos((x - camera_shift * 0.55) * 0.017) * 19.0
+            points.append(Vector2(x, baseline + height))
+        points.append(Vector2(left + 1600, 720))
+        draw_colored_polygon(points, shade)
+    for i in range(20):
+        var x := left + float(i) * 77.0
+        var y := 488.0 + sin(x * 0.024) * 12.0
+        draw_line(Vector2(x, y), Vector2(x + 32, y), Color(0.24, 0.43, 0.47, 0.45), 2.0)
+
+
+func draw_stone_shelf(r: Rect2) -> void:
+    draw_rect(r, Color("#263b46"))
+    draw_rect(Rect2(r.position, Vector2(r.size.x, minf(7.0, r.size.y))), Color("#71847e"))
+    for y in range(15, int(r.size.y), 19):
+        draw_line(Vector2(r.position.x, r.position.y + y), Vector2(r.end.x, r.position.y + y - 3), Color("#3d5359"), 2.0)
+    for x in range(18, int(r.size.x), 71):
+        var p := r.position + Vector2(x, 8)
+        draw_polyline(PackedVector2Array([p, p + Vector2(7, 12), p + Vector2(3, 26)]), Color("#172d38"), 2.0)
+    draw_line(r.position, Vector2(r.end.x, r.position.y), Color("#a3a38b"), 2.0)
+
+
+func draw_shore_landmarks() -> void:
+    draw_wreck(2150.0)
+    draw_wreck(3260.0)
+    for x in [550.0, 1830.0, 3070.0, 4260.0]:
+        var base := Vector2(x, GROUND_Y)
+        var stone := Color("#40545b")
+        draw_colored_polygon(PackedVector2Array([base + Vector2(-32, 0), base + Vector2(-24, -100), base + Vector2(-10, -145), base + Vector2(14, -138), base + Vector2(31, 0)]), stone)
+        draw_line(base + Vector2(-12, -119), base + Vector2(12, -112), Color("#74877c"), 3.0)
+        draw_circle(base + Vector2(0, -94), 6, Color("#74b3a4"))
+    for x in [1250.0, 2470.0, 3630.0]:
+        var base := Vector2(x, 610)
+        draw_line(base + Vector2(-42, 0), base + Vector2(-30, -96), Color("#50636a"), 9.0)
+        draw_line(base + Vector2(-30, -96), base + Vector2(36, -105), Color("#65736f"), 8.0)
+        draw_line(base + Vector2(25, -104), base + Vector2(25, -72), Color("#7e8a7d"), 3.0)
+        draw_colored_polygon(PackedVector2Array([base + Vector2(13, -72), base + Vector2(36, -72), base + Vector2(43, -51), base + Vector2(7, -51)]), Color("#9a8163"))
+
+
+func draw_seal() -> void:
+    var center := Vector2(SEAL_X, GROUND_Y - 110)
+    if not secret_revealed:
+        draw_rect(Rect2(SEAL_X - 11, GROUND_Y - 220, 22, 220), Color("#475d64"))
+        for i in range(5):
+            draw_arc(center, 20.0 + float(i) * 17.0, -PI * 0.5, PI * 0.5, 24, Color("#7da99f"), 2.0)
+    else:
+        draw_arc(center, 55, -PI * 0.5, PI * 0.5, 32, Color("#76d7bb"), 3.0)
+        var p := CACHE_POSITION
+        draw_rect(Rect2(p - Vector2(20, 8), Vector2(40, 22)), Color("#796850"))
+        draw_line(p + Vector2(-16, 0), p + Vector2(16, 0), Color("#a9d5b0"), 3.0)
+
+func create_shore_enemies() -> void:
+    shore_enemy_layer = Node2D.new()
+    shore_enemy_layer.name = "ShoreSentinels"
+    add_child(shore_enemy_layer)
+    var positions := [Vector2(650, 610), Vector2(1850, 610), Vector2(3040, 610)]
+    for index in range(positions.size()):
+        var enemy: ShoreSentinel = ShoreSentinel.new()
+        enemy.position = positions[index]
+        enemy.configure(index % 2)
+        enemy.struck.connect(_on_shore_struck.bind(enemy))
+        shore_enemy_layer.add_child(enemy)
+        shore_enemies.append(enemy)
+
+
+func resolve_shore_attack(enemy: ShoreSentinel) -> void:
+    if enemy.is_dead():
+        return
+    if not player.try_register_hit(enemy, enemy.get_hurtbox()):
+        return
+    var damage := player.get_attack_damage(false)
+    enemy.receive_hit(damage, player.attack == PlayerScript.Attack.HEAVY, player.attack == PlayerScript.Attack.ECHO)
+    if player.attack == PlayerScript.Attack.DOWN:
+        player.pogo()
+    spawn_particles(enemy.global_position + Vector2(0, -40), Color("#8de6d0"), 12)
+    hitstop_timer = 0.035
+
+
+func _on_shore_struck(damage: int, enemy: ShoreSentinel) -> void:
+    if game_state != GameState.PLAYING or room != Room.SHORE or player.is_invulnerable():
+        return
+    if player.is_parrying():
+        if player.is_perfect_parry():
+            player.consume_perfect_parry()
+            enemy.stun(1.2)
+            notify_player("PERFECT PARRY", 0.8)
+        else:
+            player.consume_normal_parry()
+            enemy.stun(0.45)
+            notify_player("PARRY", 0.6)
+        return
+    player.take_damage(damage, enemy.global_position, enemy.facing)
+    camera_shake = maxf(camera_shake, 4.0)
+    if player.dead:
+        player_death()
+
+func check_bell_barrier() -> void:
+    if bell_broken or not player.legacy_break_unlocked or player.attack != PlayerScript.Attack.HEAVY or not player.is_attack_active():
+        return
+    var bounds := Rect2(BELL_BARRIER_X - 14, GROUND_Y - 120, 28, 120)
+    if not player.get_attack_box().intersects(bounds):
+        return
+    bell_broken = true
+    bell_shape.set_deferred("disabled", true)
+    spawn_particles(Vector2(BELL_BARRIER_X, GROUND_Y - 65), Color("#d7b481"), 26)
+    camera_shake = maxf(camera_shake, 6.0)
+    notify_player("Bellbreaker opens the old bell barrier.", 2.5)
+    save_progress()
+
+
+func draw_bell_barrier() -> void:
+    var base := Vector2(BELL_BARRIER_X, GROUND_Y)
+    if bell_broken:
+        draw_line(base + Vector2(-22, -3), base + Vector2(20, -7), Color("#a58b6c"), 5.0)
+        return
+    draw_rect(Rect2(base - Vector2(14, 120), Vector2(28, 120)), Color("#435760"))
+    draw_colored_polygon(PackedVector2Array([base + Vector2(-15, -86), base + Vector2(14, -86), base + Vector2(21, -44), base + Vector2(-21, -44)]), Color("#ad9068"))
+    draw_polyline(PackedVector2Array([base + Vector2(4, -84), base + Vector2(-5, -68), base + Vector2(3, -59), base + Vector2(-4, -46)]), Color("#51443e"), 3.0)
+    draw_line(base + Vector2(-12, -106), base + Vector2(12, -106), Color("#80908a"), 3.0)
+
+
+func draw_wreck(x: float) -> void:
+    var base := Vector2(x, 535)
+    var ink := Color("#29434b")
+    draw_colored_polygon(PackedVector2Array([base + Vector2(-104, -15), base + Vector2(-62, 24), base + Vector2(67, 19), base + Vector2(104, -24), base + Vector2(12, -8)]), ink)
+    draw_line(base + Vector2(-12, -10), base + Vector2(7, -115), ink, 7.0)
+    draw_line(base + Vector2(7, -113), base + Vector2(77, -30), ink, 2.0)
+    draw_line(base + Vector2(-67, -65), base + Vector2(31, -75), ink, 5.0)
+    draw_line(base + Vector2(-54, 0), base + Vector2(65, -5), Color("#456067"), 2.0)
