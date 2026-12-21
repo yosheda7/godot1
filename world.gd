@@ -110,6 +110,15 @@ func _physics_process(dt: float) -> void:
     queue_redraw()
 
 func relocate(p: Vector2) -> void:
+    if not is_instance_valid(player):
+        push_error("Cannot relocate: player is unavailable.")
+        return
+    if not player.is_inside_tree() or player.is_queued_for_deletion():
+        push_error("Cannot relocate: player is outside the active scene.")
+        return
+    if not p.is_finite():
+        push_error("Cannot relocate: destination is invalid.")
+        return
     player.global_position = p
     player.velocity = Vector2.ZERO
     player.dash_time = 0
@@ -335,5 +344,6 @@ func _draw() -> void:
         var x := fposmod(i*113.7+elapsed*9,3000)
         var y := 85+fposmod(i*77.1,435)+sin(elapsed+i)*5
         draw_circle(Vector2(x,y),1.4,Color(0.56,0.85,0.81,0.4))
+
 
 
