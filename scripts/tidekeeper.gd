@@ -7,6 +7,7 @@ extends CharacterBody2D
 
 signal attack_landed(damage: int, heavy: bool, pattern: int)
 signal defeated
+signal phase_shifted
 
 enum State {
     IDLE,
@@ -55,6 +56,9 @@ var flash_timer: float = 0.0
 
 var heavy_attack: bool = false
 var attack_index: int = 0
+var phase_two := false
+var pattern_id := 0
+var telegraph_duration := NORMAL_TELEGRAPH_TIME
 
 var combat_memory: Array[int] = [0, 0]
 var active: bool = false
@@ -76,6 +80,9 @@ func reset_for_encounter(spawn_position: Vector2) -> void:
     flash_timer = 0.0
     heavy_attack = false
     attack_index = 0
+    phase_two = false
+    pattern_id = 0
+    telegraph_duration = NORMAL_TELEGRAPH_TIME
     active = true
     visible = true
     queue_redraw()
@@ -117,6 +124,8 @@ func tick(delta: float, player_position: Vector2) -> void:
                 state = State.ATTACK
                 state_timer = ATTACK_ACTIVE_TIME
                 hit_done = false
+                if pattern_id == 2:
+                    global_position.x = clampf(global_position.x + facing * 35.0, MIN_X, MAX_X)
 
         State.ATTACK:
             check_attack(player_position)
@@ -142,12 +151,20 @@ func tick(delta: float, player_position: Vector2) -> void:
 
 func begin_telegraph() -> void:
     state = State.TELEGRAPH
-    heavy_attack = (attack_index % 3 == 2)
+    if phase_two:
+        var cycle: Array[int] = [0, 2, 1]
+        pattern_id = cycle[attack_index % cycle.size()]
+    else:
+        pattern_id = 1 if attack_index % 3 == 2 else 0
+    heavy_attack = pattern_id != 0
     attack_index += 1
-    state_timer = HEAVY_TELEGRAPH_TIME if heavy_attack else NORMAL_TELEGRAPH_TIME
+    telegraph_duration = 0.72 if pattern_id == 2 else (HEAVY_TELEGRAPH_TIME if heavy_attack else NORMAL_TELEGRAPH_TIME)
+    state_timer = telegraph_duration
 
 
 func get_attack_range() -> float:
+    if pattern_id == 2:
+        return HEAVY_ATTACK_RANGE + 25.0
     return HEAVY_ATTACK_RANGE if heavy_attack else NORMAL_ATTACK_RANGE
 
 
@@ -193,14 +210,14 @@ func is_dead() -> bool:
 func take_damage(amount: int) -> bool:
     if state == State.DEAD:
         return false
-
     hp = maxi(0, hp - amount)
     flash_timer = 0.12
-
     if hp <= 0:
         die()
         return true
-
+    if not phase_two and hp <= MAX_HP / 2:
+        phase_two = true
+        phase_shifted.emit()
     queue_redraw()
     return false
 
@@ -261,7 +278,7 @@ func _draw() -> void:
         body_color = Color("#aea2c4")
 
     if state == State.TELEGRAPH:
-        var duration := HEAVY_TELEGRAPH_TIME if heavy_attack else NORMAL_TELEGRAPH_TIME
+        var duration := telegraph_duration
         var progress := clampf(1.0 - state_timer / duration, 0.0, 1.0)
 
         var warning_color := Color("#ff425d") if heavy_attack else Color("#ff775e")
@@ -277,6 +294,9 @@ func _draw() -> void:
             warning_color,
             4.0
         )
+
+        if pattern_id == 2:
+            draw_arc(Vector2(facing * 40.0, -48), 38, -PI * 0.5, PI * 0.5, 24, Color("#ffce81"), 3.0)
 
         eye_color = warning_color
 
@@ -296,6 +316,9 @@ func _draw() -> void:
                 5.0,
                 Color("#77ffed")
             )
+
+    if phase_two:
+        draw_arc(Vector2(0, -81), 27, PI, TAU, 24, Color("#f5b16f"), 3.0)
 
     var body_points := PackedVector2Array([
         Vector2(-24, -70),
