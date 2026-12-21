@@ -175,6 +175,8 @@ func ensure_entities() -> void:
     player.external_tick = true
     player.controls_enabled = true
 
+    if not player.slammed.is_connected(_on_player_slammed):
+        player.slammed.connect(_on_player_slammed)
     if not player.jumped.is_connected(_on_player_jumped):
         player.jumped.connect(_on_player_jumped)
     if not player.dashed.is_connected(_on_player_dashed):
@@ -574,25 +576,50 @@ func resolve_player_attack() -> void:
     if not is_instance_valid(tidekeeper) or tidekeeper.is_dead():
         return
 
-    if not player.can_hit_position(tidekeeper.global_position):
+    if not player.try_register_hit(tidekeeper, tidekeeper.get_hurtbox()):
         return
 
-    player.mark_attack_connected()
-
-    var damage := PlayerScript.ATTACK_DAMAGE
-    if tidekeeper.is_staggered():
-        damage += PlayerScript.ATTACK_STAGGER_BONUS
-
-    spawn_particles(
-        tidekeeper.global_position + Vector2(0, -45),
-        Color("#ff916e"),
-        10
-    )
-
-    hitstop_timer = 0.045
+    var kind: int = player.attack
+    var damage: int = player.get_attack_damage(tidekeeper.is_staggered())
+    var color := Color("#ff916e")
+    var amount := 10
+    hitstop_timer = 0.04
     camera_shake = maxf(camera_shake, 3.0)
 
+    match kind:
+        PlayerScript.Attack.QUICK_3:
+            amount = 18
+            hitstop_timer = 0.07
+            camera_shake = maxf(camera_shake, 5.0)
+        PlayerScript.Attack.HEAVY:
+            color = Color("#ffb45e")
+            amount = 32
+            hitstop_timer = 0.11
+            camera_shake = maxf(camera_shake, 9.0)
+            tidekeeper.apply_heavy_hit()
+        PlayerScript.Attack.AIR:
+            color = Color("#79b8ff")
+        PlayerScript.Attack.DOWN:
+            color = Color("#d7b4ff")
+            amount = 20
+            player.pogo()
+        PlayerScript.Attack.COUNTER:
+            color = Color("#ffdd79")
+            amount = 28
+            hitstop_timer = 0.10
+            camera_shake = maxf(camera_shake, 7.0)
+        PlayerScript.Attack.ECHO:
+            color = Color("#77ffed")
+            amount = 30
+            tidekeeper.apply_echo_hit(player.facing)
+
+    spawn_particles(tidekeeper.global_position + Vector2(0, -45), color, amount)
     tidekeeper.take_damage(damage)
+
+
+func _on_player_slammed(origin: Vector2) -> void:
+    spawn_particles(origin, Color("#d7b4ff"), 16)
+    camera_shake = maxf(camera_shake, 5.0)
 
 
 func _on_player_jumped(origin: Vector2) -> void:
@@ -890,7 +917,7 @@ func update_hud() -> void:
             return
 
     if room == Room.ARENA:
-        hud_prompt = "J  Attack     K  Parry     Q  Leave"
+        hud_prompt = "J  Attack     K  Heavy / Down     I  Parry     L  Echo     Q  Leave"
 
 
 # ============================================================
@@ -1271,6 +1298,24 @@ func draw_game_hud(canvas: CanvasItem) -> void:
         -1,
         12,
         Color("#87aebd")
+    )
+
+    draw_health_bar(
+        canvas,
+        Vector2(38, 141),
+        Vector2(160, 8),
+        float(player.energy) / float(PlayerScript.MAX_ENERGY),
+        Color("#77ffed") if player.energy >= PlayerScript.ECHO_COST else Color("#3f8b86")
+    )
+
+    canvas.draw_string(
+        font,
+        Vector2(38, 167),
+        "ECHO  %d / %d%s" % [player.energy, PlayerScript.MAX_ENERGY, "   [L]" if player.energy >= PlayerScript.ECHO_COST else ""],
+        HORIZONTAL_ALIGNMENT_LEFT,
+        -1,
+        12,
+        Color("#9fe6dc")
     )
 
     if room == Room.SHORE:
