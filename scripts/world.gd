@@ -117,6 +117,7 @@ var shore_enemy_layer: Node2D
 var shore_art := ShoreArt.new()
 var terrain_layer: TerrainLayer
 var art_effects: ArtEffects
+var heavy_visual_active := false
 
 
 # ============================================================
@@ -360,6 +361,10 @@ func _physics_process(delta: float) -> void:
 		return
 	message_timer = maxf(0.0, message_timer - delta)
 	player.tick(delta)
+	var heavy_now := player.attack == PlayerScript.Attack.HEAVY and player.is_attack_active() and player.is_on_floor()
+	if heavy_now and not heavy_visual_active:
+		art_effects.emit_at("impact", player.global_position + Vector2(player.facing * 22.0, 0))
+	heavy_visual_active = heavy_now
 	if room == Room.SHORE:
 		check_bell_barrier()
 		for enemy in shore_enemies:
