@@ -13,16 +13,16 @@ func check(name, ok, info=""):
 	if not ok: fails+=1
 func setup(dist=80.0, frozen=true):
 	for k in [KEY_A,KEY_D,KEY_SPACE]: key(k,false)
-	w.start_arena(); p=w.player; b=w.tidekeeper
+	w.start_arena(); w.intro_timer=0.0; w.player.controls_enabled=true; p=w.player; b=w.tidekeeper
 	p.relocate(Vector2(600,G)); b.global_position=Vector2(600+dist,G)
 	if frozen: b.state=0; b.state_timer=999.0
 	await step(8)
 func dmg(): return 180-b.hp
 func run():
-	w=load("res://main.tscn").instantiate(); root.add_child(w); await step(3)
+	w=load("res://main.tscn").instantiate(); w.save_path="user://combat_test_%s.json" % Time.get_ticks_usec(); root.add_child(w); await step(3)
 	p=w.player
 	# Start from a deterministic empty inheritance state, even if a local save exists.
-	w.memories=[false,false,false]
+	w.memories.assign([false,false,false])
 	w.apply_inheritance_unlocks()
 	p.energy=60
 	tap(KEY_SHIFT); tap(KEY_K); tap(KEY_L); await step(2)
@@ -37,7 +37,7 @@ func run():
 		elif i==2:
 			check("third memory unlocks Echo Wave", p.legacy_flow_unlocked and p.legacy_break_unlocked and p.legacy_echo_unlocked)
 	check("memories collected with E", w.get_collected_memory_count()==3)
-	p.relocate(Vector2(1150,G)); await step(3); tap(KEY_E); await step(3)
+	p.relocate(w.GATE_POSITION); await step(3); tap(KEY_E); await step(3)
 	check("gate opens arena", w.room==1)
 
 	await setup(); tap(KEY_J); await step(30)
@@ -134,4 +134,4 @@ func run():
 		await step(); frames+=1
 	check("boss can be beaten with keyboard input", w.game_state==2, str("state=",w.game_state," boss=",b.hp," player=",p.hp," sec=",frames/60.0," parries=",w.perfect_parry_count))
 	tap(KEY_Q); await step(3); check("Q returns to shore, memories kept", w.room==0 and w.get_collected_memory_count()==3)
-	print("FAILS=",fails); quit(1 if fails > 0 else 0)
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(w.save_path)); print("FAILS=",fails); quit(1 if fails > 0 else 0)
