@@ -112,6 +112,23 @@ var pulse_origin := Vector2.ZERO
 var pulse_direction := 1.0
 var shore_energy_accum := 0.0
 var save_path: String = SAVE_PATH
+const SaveStore = preload("res://scripts/save_store.gd")
+var settings_path: String = SaveStore.SETTINGS_PATH
+var shake_scale := 1.0
+
+
+# F6 cycles screen shake 100% / 50% / off. F11 toggles fullscreen.
+func _unhandled_key_input(event: InputEvent) -> void:
+	if not event.is_pressed() or event.is_echo():
+		return
+	var key: int = (event as InputEventKey).keycode
+	if key == KEY_F6:
+		shake_scale = 1.0 if shake_scale <= 0.0 else shake_scale - 0.5
+		SaveStore.save_shake(shake_scale, settings_path)
+		print("Screen shake: %d%%" % roundi(shake_scale * 100.0))
+	elif key == KEY_F11:
+		var full := DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if full else DisplayServer.WINDOW_MODE_FULLSCREEN)
 var shore_enemies: Array[ShoreSentinel] = []
 var shore_enemy_layer: Node2D
 var shore_art := ShoreArt.new()
@@ -125,6 +142,7 @@ var heavy_visual_active := false
 # ============================================================
 
 func _ready() -> void:
+	shake_scale = SaveStore.load_shake(settings_path)
 	randomize()
 
 	build_level_colliders()
@@ -832,15 +850,6 @@ func notify_player(
 # ============================================================
 
 func save_progress() -> bool:
-	var file := FileAccess.open(
-		save_path,
-		FileAccess.WRITE
-	)
-
-	if file == null:
-		push_warning("Unable to open progress save file.")
-		return false
-
 	var data := {
 		"version": 2,
 		"memories": memories,
@@ -848,15 +857,9 @@ func save_progress() -> bool:
 		"bell_broken": bell_broken
 	}
 
-	file.store_string(JSON.stringify(data))
-	file.flush()
-
-	var success := file.get_error() == OK
-	file.close()
-
+	var success := SaveStore.write_json(save_path, data)
 	if not success:
 		push_warning("Progress could not be saved.")
-
 	return success
 
 
@@ -874,12 +877,17 @@ func validate_saved_memories(saved: Variant) -> bool:
 	return true
 
 
+# Falls back to the backup when the main file is missing or damaged.
 func load_progress() -> bool:
-	if not FileAccess.file_exists(save_path):
+	return load_from(save_path) or load_from(save_path + ".bak")
+
+
+func load_from(path: String) -> bool:
+	if not FileAccess.file_exists(path):
 		return false
 
 	var file := FileAccess.open(
-		save_path,
+		path,
 		FileAccess.READ
 	)
 
@@ -1021,10 +1029,10 @@ func update_visual_effects(delta: float) -> void:
 	)
 
 	if is_instance_valid(game_camera):
-		if camera_shake > 0.0:
+		if camera_shake * shake_scale > 0.0:
 			game_camera.offset = Vector2(
-				randf_range(-camera_shake, camera_shake),
-				randf_range(-camera_shake, camera_shake)
+				randf_range(-camera_shake, camera_shake) * shake_scale,
+				randf_range(-camera_shake, camera_shake) * shake_scale
 			)
 		else:
 			game_camera.offset = Vector2.ZERO
