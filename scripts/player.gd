@@ -9,6 +9,8 @@ signal jumped(origin: Vector2)
 signal dashed(origin: Vector2)
 signal fell_out_of_bounds
 signal slammed(origin: Vector2)
+signal echo_cast(origin: Vector2, direction: float)
+signal skill_notice(message: String)
 
 enum Attack { NONE, QUICK_1, QUICK_2, QUICK_3, HEAVY, AIR, DOWN, COUNTER, ECHO }
 
@@ -31,14 +33,14 @@ const DASH_COOLDOWN := 0.65
 # "box" is relative to the feet while facing right (mirrored when facing left).
 # "gain" is the Echo energy earned once per attack that connects.
 const ATTACKS := {
-	Attack.QUICK_1: {"startup": 0.05, "active": 0.08, "recovery": 0.13, "damage": 12, "gain": 8, "box": Rect2(-6, -60, 78, 50)},
-	Attack.QUICK_2: {"startup": 0.05, "active": 0.08, "recovery": 0.13, "damage": 14, "gain": 8, "box": Rect2(-6, -66, 82, 56)},
-	Attack.QUICK_3: {"startup": 0.09, "active": 0.10, "recovery": 0.28, "damage": 22, "gain": 12, "box": Rect2(-6, -74, 96, 70)},
-	Attack.HEAVY: {"startup": 0.28, "active": 0.10, "recovery": 0.42, "damage": 38, "gain": 18, "box": Rect2(-10, -96, 115, 96)},
-	Attack.AIR: {"startup": 0.04, "active": 0.16, "recovery": 0.16, "damage": 16, "gain": 10, "box": Rect2(-34, -84, 116, 92)},
-	Attack.DOWN: {"startup": 0.10, "active": 10.0, "recovery": 0.30, "damage": 24, "gain": 12, "box": Rect2(-26, -14, 52, 56)},
-	Attack.COUNTER: {"startup": 0.03, "active": 0.12, "recovery": 0.20, "damage": 30, "gain": 20, "box": Rect2(-10, -82, 140, 82)},
-	Attack.ECHO: {"startup": 0.18, "active": 0.25, "recovery": 0.32, "damage": 40, "gain": 0, "box": Rect2(10, -110, 340, 110)},
+    Attack.QUICK_1: {"startup": 0.05, "active": 0.08, "recovery": 0.13, "damage": 12, "gain": 8, "box": Rect2(-6, -60, 78, 50)},
+    Attack.QUICK_2: {"startup": 0.05, "active": 0.08, "recovery": 0.13, "damage": 14, "gain": 8, "box": Rect2(-6, -66, 82, 56)},
+    Attack.QUICK_3: {"startup": 0.09, "active": 0.10, "recovery": 0.28, "damage": 22, "gain": 12, "box": Rect2(-6, -74, 96, 70)},
+    Attack.HEAVY: {"startup": 0.28, "active": 0.10, "recovery": 0.42, "damage": 38, "gain": 18, "box": Rect2(-10, -96, 115, 96)},
+    Attack.AIR: {"startup": 0.04, "active": 0.16, "recovery": 0.16, "damage": 16, "gain": 10, "box": Rect2(-34, -84, 116, 92)},
+    Attack.DOWN: {"startup": 0.10, "active": 10.0, "recovery": 0.30, "damage": 24, "gain": 12, "box": Rect2(-26, -14, 52, 56)},
+    Attack.COUNTER: {"startup": 0.03, "active": 0.12, "recovery": 0.20, "damage": 30, "gain": 20, "box": Rect2(-10, -82, 140, 82)},
+    Attack.ECHO: {"startup": 0.18, "active": 0.25, "recovery": 0.32, "damage": 40, "gain": 0, "box": Rect2(10, -110, 340, 110)},
 }
 const COMBO_GRACE := 0.25
 const COUNTER_WINDOW := 0.55
@@ -81,6 +83,9 @@ var counter_damage_bonus: int = 0
 var energy: int = 0
 
 # Inherited abilities are unlocked by restoring their matching Shore memories.
+var horizontal_limit: float = 1280.0
+var exploring: bool = true
+
 var legacy_flow_unlocked: bool = false
 var legacy_break_unlocked: bool = false
 var legacy_echo_unlocked: bool = false
@@ -215,7 +220,7 @@ func tick(delta: float) -> void:
 
     move_and_slide()
 
-    global_position.x = clampf(global_position.x, MIN_X, MAX_X)
+    global_position.x = clampf(global_position.x, MIN_X, horizontal_limit - 25.0)
 
     if is_on_floor():
         down_used = false
@@ -292,6 +297,7 @@ func perform_jump() -> void:
 
 func try_dash() -> void:
     if not legacy_flow_unlocked:
+        skill_notice.emit("Tide Step — restore the first memory.")
         return
     if dash_cooldown > 0.0 or dash_timer > 0.0:
         return
@@ -328,6 +334,7 @@ func try_attack() -> void:
 # K: heavy on the ground, down strike (once per airtime) in the air.
 func try_heavy() -> void:
     if not legacy_break_unlocked:
+        skill_notice.emit("Bellbreaker — restore the second memory.")
         return
     if dash_timer > 0.0 or parry_timer > 0.0 or attack != Attack.NONE:
         return
@@ -342,15 +349,17 @@ func try_heavy() -> void:
 # L: spends energy on a forward wave.
 func try_echo() -> void:
     if not legacy_echo_unlocked:
+        skill_notice.emit("Echo Wave — restore the third memory.")
         return
     if dash_timer > 0.0 or parry_timer > 0.0 or attack != Attack.NONE:
         return
-
     if energy < ECHO_COST:
+        skill_notice.emit("Echo Wave needs %d energy." % ECHO_COST)
         return
-
     energy -= ECHO_COST
-    start_attack(Attack.ECHO)
+    echo_cast.emit(global_position + Vector2(0, -35), facing)
+    if not exploring:
+        start_attack(Attack.ECHO)
 
 
 func start_attack(kind: int) -> void:
